@@ -1,5 +1,7 @@
 .venv
 .local/
+.env
+code/.env
 .server.pid
 server.log
 server.err.log

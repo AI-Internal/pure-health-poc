@@ -12,3 +12,9 @@ python-dotenv
 # llm providers
 ollama
 openai
+
+# RAG + structured-data tools (MindsDB integration)
+mindsdb_sdk>=3.0.0
+pandas>=2.2.0
+requests>=2.31.0
+pypdf>=4.0.0

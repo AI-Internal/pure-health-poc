@@ -12,9 +12,16 @@ from text_similarity import TextSimilarity
 from text_context import TextContext
 from llm_module import LLM
 from colors import Colors
+import agent_bridge
 
 # (Logging setup)
 logger = logging.getLogger(__name__)
+
+# Routes real user turns through the RAG/tool-calling agent (mdb/agent.py) instead of a
+# plain LLM call. The synthetic call-start greeting (see server.py's trigger_greeting)
+# always bypasses this -- forcing a tool call on "greet the caller" would misroute it.
+ENABLE_RAG_TOOLS = True
+GREETING_DIRECTIVE_PREFIX = "[The call has just connected"
 
 # (Load system prompt)
 try:
@@ -816,14 +823,21 @@ class SpeechPipelineManager:
         self.running_generation.text = txt
 
         try:
-            logger.info(f"🗣️🧠🚀 [Gen {new_gen_id}] Calling LLM generate...")
+            use_agent = ENABLE_RAG_TOOLS and not txt.startswith(GREETING_DIRECTIVE_PREFIX)
+            logger.info(f"🗣️🧠🚀 [Gen {new_gen_id}] Calling {'agent (RAG/tools)' if use_agent else 'LLM'} generate...")
             # TODO: Update history management if needed
             # self.history.append({"role": "user", "content": txt}) # Example history update
-            self.running_generation.llm_generator = self.llm.generate(
-                text=txt,
-                history=self.history, # Pass current history
-                use_system_prompt=True,
-            )
+            if use_agent:
+                self.running_generation.llm_generator = agent_bridge.generate(
+                    text=txt,
+                    history=self.history,
+                )
+            else:
+                self.running_generation.llm_generator = self.llm.generate(
+                    text=txt,
+                    history=self.history, # Pass current history
+                    use_system_prompt=True,
+                )
             logger.info(f"🗣️🧠✔️ [Gen {new_gen_id}] LLM generator created. Setting generator ready event.")
             self.generator_ready_event.set() # Signal LLM worker
         except Exception as e:
