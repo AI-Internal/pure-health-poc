@@ -1,0 +1,8 @@
+.venv
+.local/
+.server.pid
+server.log
+server.err.log
+__pycache__/
+*.pyc
+wheels/
