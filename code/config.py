@@ -37,10 +37,18 @@ class Config:
     reranking_provider: str = _get("RERANKING_PROVIDER")
     reranking_model: str = _get("RERANKING_MODEL")
 
-    # Groq LLM (router: tool selection + answer generation)
+    # Agent LLM (router: tool selection + answer generation).
+    # 'groq' (cloud, fast/reliable tool-calling) or 'ollama' (local, private, less
+    # reliable tool-calling with small models) -- one switch, no code changes needed.
+    agent_llm_provider: str = _get("AGENT_LLM_PROVIDER", "groq")
+
     groq_api_key: str = _get("GROQ_API_KEY")
     groq_base_url: str = _get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     groq_model: str = _get("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+    ollama_agent_base_url: str = _get("OLLAMA_AGENT_BASE_URL", "http://127.0.0.1:11434/v1")
+    ollama_agent_model: str = _get("OLLAMA_AGENT_MODEL", "llama3.1:8b")
+
     kb_top_k: int = int(_get("KB_TOP_K", "4") or "4")
 
     # Knowledge base
@@ -74,6 +82,10 @@ class Config:
     # Which datasource the NL->SQL tool queries. test_db now; swap to salesforce_datasource
     # once Salesforce auth works (one line, no code change).
     sql_datasource: str = _get("SQL_DATASOURCE", "test_db")
+
+    def agent_model(self) -> str:
+        """Model name for the active agent_llm_provider."""
+        return self.ollama_agent_model if self.agent_llm_provider == "ollama" else self.groq_model
 
     def embedding_spec(self) -> dict:
         """JSON spec MindsDB expects for `embedding_model`."""

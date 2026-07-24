@@ -16,7 +16,7 @@ is_running() {
 start() {
   if is_running; then
     echo "Server already running (pid $(cat "$PID_FILE"))."
-    exit 0
+    return 0
   fi
 
   if ! curl -s -o /dev/null http://127.0.0.1:11434/ 2>/dev/null; then
@@ -46,7 +46,7 @@ stop() {
   if ! is_running; then
     echo "Server is not running."
     rm -f "$PID_FILE"
-    exit 0
+    return 0
   fi
 
   local pid

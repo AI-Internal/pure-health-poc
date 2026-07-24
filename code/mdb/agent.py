@@ -99,9 +99,38 @@ def get_filler(question: str) -> str:
     return FILLERS[len(question) % len(FILLERS)]
 
 
+# Plain greetings/pleasantries ("hi", "thanks", "bye") routinely fail to produce a valid
+# forced tool call (there's no tool that fits them) -- without this check they'd fall into
+# the same generic decline as a genuinely off-topic question, which reads as broken ("Sure,
+# let me pull that up for you... I'm sorry, I can only help with insurance questions").
+_OPENING_RE = re.compile(
+    r"^\s*(hi|hello+|hey+|hiya|yo|sup|good\s*(morning|afternoon|evening|day)|"
+    r"how\s*(are|'re)\s*you|what'?s\s*up)\b",
+    re.IGNORECASE,
+)
+_CLOSING_RE = re.compile(
+    r"^\s*(thanks?|thank\s*you|cheers|bye|goodbye|see\s*you|take\s*care)\b",
+    re.IGNORECASE,
+)
+
+
+def is_greeting(text: str) -> bool:
+    text = text.strip()
+    return bool(_OPENING_RE.match(text) or _CLOSING_RE.match(text))
+
+
+def greeting_reply(text: str) -> str:
+    if _CLOSING_RE.match(text.strip()):
+        return "You're welcome! Anything else I can help you with?"
+    return "Hi there! I'm Meridian's virtual assistant. What can I help you with today?"
+
+
 def _client() -> OpenAI:
+    if cfg.agent_llm_provider == "ollama":
+        # Ollama's OpenAI-compatible endpoint doesn't check the key; any non-empty string works.
+        return OpenAI(base_url=cfg.ollama_agent_base_url, api_key="ollama")
     if not cfg.groq_api_key:
-        raise RuntimeError("GROQ_API_KEY is missing in .env")
+        raise RuntimeError("GROQ_API_KEY is missing in .env (or set AGENT_LLM_PROVIDER=ollama)")
     return OpenAI(base_url=cfg.groq_base_url, api_key=cfg.groq_api_key)
 
 
@@ -161,7 +190,7 @@ def _nl_to_sql(client: OpenAI, question: str, datasource: str) -> str:
         f"Question: {question}"
     )
     raw = client.chat.completions.create(
-        model=cfg.groq_model, messages=[{"role": "user", "content": prompt}], temperature=0,
+        model=cfg.agent_model(), messages=[{"role": "user", "content": prompt}], temperature=0,
     ).choices[0].message.content or ""
     sql = re.sub(r"```[a-zA-Z]*", "", raw).replace("```", "").strip().rstrip(";")
     return sql
@@ -179,7 +208,7 @@ def _nl_to_soql(client: OpenAI, question: str, schema: str) -> str:
         f"Question: {question}"
     )
     raw = client.chat.completions.create(
-        model=cfg.groq_model, messages=[{"role": "user", "content": prompt}], temperature=0,
+        model=cfg.agent_model(), messages=[{"role": "user", "content": prompt}], temperature=0,
     ).choices[0].message.content or ""
     return re.sub(r"```[a-zA-Z]*", "", raw).replace("```", "").strip().rstrip(";")
 
@@ -217,10 +246,19 @@ def _run_tool(client: OpenAI, name: str, args: dict) -> dict:
             return {"kind": "sql", "sql": sql, "rows": [], "error": str(e)[:300]}
 
     if name == "out_of_scope":
-        return {"kind": "decline",
-                "note": ("This question is outside the insurance service. Politely say you can only "
-                         "help with their insurance (policies, coverage, claims, customers, hospitals) "
-                         "and ask what they'd like to know. Do NOT answer the off-topic question.")}
+        return {
+            "kind": "decline",
+            "topic": args.get("topic", ""),
+            "note": (
+                "This input wasn't an insurance data/document question. If it's just a greeting, "
+                "thanks, or pleasantry (not a real question) - e.g. 'hi', 'thanks', 'bye' - respond "
+                "warmly and naturally: greet them back and ask how you can help with their insurance "
+                "today. Do NOT apologize or say you can only help with insurance for a plain greeting. "
+                "Only if it's a genuinely unrelated QUESTION (weather, geography, math, etc.) should "
+                "you politely decline and redirect to insurance topics. Never answer the off-topic "
+                "question itself."
+            ),
+        }
 
     raise ValueError(f"unknown tool '{name}'")
 
@@ -229,14 +267,14 @@ def _speak(client: OpenAI, messages: list[dict], on_token) -> str:
     if on_token is not None:
         answer = ""
         for ev in client.chat.completions.create(
-            model=cfg.groq_model, messages=messages, temperature=0.2, stream=True,
+            model=cfg.agent_model(), messages=messages, temperature=0.2, stream=True,
         ):
             delta = (ev.choices[0].delta.content or "") if ev.choices else ""
             if delta:
                 answer += delta
                 on_token(delta)
         return answer
-    resp = client.chat.completions.create(model=cfg.groq_model, messages=messages, temperature=0.2)
+    resp = client.chat.completions.create(model=cfg.agent_model(), messages=messages, temperature=0.2)
     return resp.choices[0].message.content or ""
 
 
@@ -271,42 +309,85 @@ def _recover_from_failed_tool(err: BadRequestError):
     return m.group(1), args
 
 
-def _route(client: OpenAI, messages: list[dict], on_token) -> dict:
+def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) -> dict:
     """Let the LLM choose tool(s), run them, then speak the grounded answer.
 
     `messages` is mutated with the assistant tool-call + tool-result turns.
+
+    `on_timestamp`, if given, is called with a short label at each notable checkpoint
+    ("routed", "tool_executed", "first_token", "answer_complete") -- purely for timing/
+    logging, never affects control flow.
     """
+    def _mark(label: str) -> None:
+        if on_timestamp:
+            on_timestamp(label)
+
+    def _wrap_on_token(cb):
+        """Fires the 'first_token' checkpoint once, then forwards every token as before."""
+        seen = {"first": False}
+
+        def wrapped(token):
+            if not seen["first"]:
+                seen["first"] = True
+                _mark("first_token")
+            if cb:
+                cb(token)
+        return wrapped
+
+    # Deterministic pre-check: plain greetings/pleasantries don't fit any real tool, and
+    # tool_choice="required" forces the model to pick SOMETHING anyway -- it can pick the
+    # wrong one (e.g. query_structured_data for "Hi.") just as easily as it can fail outright.
+    # Checking this before the LLM call at all means the outcome never depends on how the
+    # model happens to misbehave.
+    last_user_text = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+    if is_greeting(last_user_text):
+        ans = greeting_reply(last_user_text)
+        _mark("routed")
+        _mark("tool_executed")
+        if on_token and ans:
+            _mark("first_token")
+            on_token(ans)
+        _mark("answer_complete")
+        return {"tool_calls": [{"tool": "greeting", "args": {}}], "answer": ans, "chunks": [], "sql": None}
+
     try:
         first = client.chat.completions.create(
-            model=cfg.groq_model, messages=messages,
+            model=cfg.agent_model(), messages=messages,
             tools=_tool_schemas(), tool_choice="required", temperature=0,
         )
     except BadRequestError as e:
+        _mark("routed")
         rec = _recover_from_failed_tool(e)
         if rec is not None:
             name, args = rec
             result = _run_tool(client, name, args)
+            _mark("tool_executed")
             messages.append({"role": "system",
                              "content": f"Result from {name}:\n" + json.dumps(result)[:6000]})
-            answer = _speak(client, messages, on_token)
+            answer = _speak(client, messages, _wrap_on_token(on_token))
+            _mark("answer_complete")
             chunks, sql = _flatten([result])
             return {"tool_calls": [{"tool": name, "args": args}], "answer": answer, "chunks": chunks, "sql": sql}
         # Unparseable failure (empty failed_generation): under tool_choice='required' the model
-        # couldn't emit a tool call -> almost always an off-topic question it refused. On-topic
-        # questions reliably produce a valid tool call, so treat this as out-of-scope and decline
-        # politely (no second API call -> fast, no crash).
+        # couldn't emit a tool call -> almost always an off-topic question it refused (greetings
+        # are already handled above). No second API call either way -> fast, no crash.
+        tool_label = "out_of_scope"
         ans = ("I'm sorry, I can only help with questions about your insurance - your policies, "
                "coverage, claims, or our network hospitals. What would you like to know?")
         if on_token and ans:
+            _mark("first_token")
             on_token(ans)
-        # We concluded the question is out of scope, so attribute it to that tool.
-        return {"tool_calls": [{"tool": "out_of_scope", "args": {}}], "answer": ans, "chunks": [], "sql": None}
+        _mark("answer_complete")
+        return {"tool_calls": [{"tool": tool_label, "args": {}}], "answer": ans, "chunks": [], "sql": None}
+    _mark("routed")
     msg = first.choices[0].message
     tool_calls = msg.tool_calls or []
     if not tool_calls:
         answer = msg.content or ""
         if on_token and answer:
+            _mark("first_token")
             on_token(answer)
+        _mark("answer_complete")
         return {"tool_calls": [], "answer": answer, "chunks": [], "sql": None}
 
     messages.append({"role": "assistant", "content": msg.content or "",
@@ -323,7 +404,9 @@ def _route(client: OpenAI, messages: list[dict], on_token) -> dict:
         aux.append(result)
         messages.append({"role": "tool", "tool_call_id": tc.id, "name": name,
                          "content": json.dumps(result)[:6000]})
-    answer = _speak(client, messages, on_token)
+    _mark("tool_executed")
+    answer = _speak(client, messages, _wrap_on_token(on_token))
+    _mark("answer_complete")
     chunks, sql = _flatten(aux)
     return {"tool_calls": called, "answer": answer, "chunks": chunks, "sql": sql}
 

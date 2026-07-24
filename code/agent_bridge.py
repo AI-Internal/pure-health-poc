@@ -16,20 +16,46 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
+from pathlib import Path
 from typing import Generator, Optional
 
-from mdb.agent import SYSTEM_PROMPT, _client, _route, get_filler
+from mdb.agent import SYSTEM_PROMPT, _client, _route, get_filler, is_greeting
 
 logger = logging.getLogger(__name__)
 
 _SENTINEL = object()
 
+# Dedicated, compact per-turn timing log -- separate from server.log so it's easy to
+# scan on its own. One line per user turn: input, tool used, up to 7 timing checkpoints.
+_TIME_LOG_PATH = Path(__file__).resolve().parent.parent / "server_time_logs.log"
+time_logger = logging.getLogger("agent_bridge.timing")
+time_logger.setLevel(logging.INFO)
+time_logger.propagate = False  # don't also duplicate these lines into server.log
+if not time_logger.handlers:
+    _handler = logging.FileHandler(_TIME_LOG_PATH)
+    _handler.setFormatter(logging.Formatter("%(asctime)s | %(message)s", datefmt="%H:%M:%S"))
+    time_logger.addHandler(_handler)
 
-def generate(text: str, history: Optional[list[dict]] = None, **_ignored) -> Generator[str, None, None]:
+
+def generate(
+    text: str,
+    history: Optional[list[dict]] = None,
+    abort_event: Optional[threading.Event] = None,
+    **_ignored,
+) -> Generator[str, None, None]:
     """Route `text` through the tool-calling agent, yielding an instant filler then the
     grounded, tool-backed answer as it streams. Signature-compatible with LLM.generate()
     (extra kwargs like use_system_prompt are accepted and ignored -- the agent always
-    uses its own system prompt and always routes through a tool)."""
+    uses its own system prompt and always routes through a tool).
+
+    `abort_event`, if given, is polled while waiting for the next chunk. The Groq/Salesforce
+    calls inside the background worker are blocking and can't be interrupted mid-flight, but
+    as soon as abort_event is set this generator stops yielding immediately (instead of only
+    reacting once the next chunk happens to arrive, which could be many seconds later) -- that
+    lets the pipeline's abort handshake complete right away instead of hitting its own timeout,
+    which was adding several extra seconds of dead time before the next real request could start.
+    """
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if history:
         messages.extend(history)
@@ -41,11 +67,33 @@ def generate(text: str, history: Optional[list[dict]] = None, **_ignored) -> Gen
         q.put(token)
 
     def worker() -> None:
-        q.put(get_filler(text) + " ")
+        # Skip the "let me pull that up" filler for plain greetings/pleasantries -- nothing
+        # is actually being looked up for those, so the filler would just contradict the
+        # answer that follows (e.g. filler + "Hi there! ..." reads as nonsensical).
+        if not is_greeting(text):
+            q.put(get_filler(text) + " ")
+        start = time.time()
+        # Bounded to 7 checkpoints total: "start" + up to 6 more from _route (routed,
+        # tool_executed, first_token, answer_complete) plus our own final "done".
+        checkpoints: list[tuple[str, float]] = [("start", start)]
+
+        def on_timestamp(label: str) -> None:
+            if len(checkpoints) < 7:
+                checkpoints.append((label, time.time()))
+
         try:
             client = _client()
-            _route(client, messages, on_token)
+            result = _route(client, messages, on_token, on_timestamp=on_timestamp)
+            if len(checkpoints) < 7:
+                checkpoints.append(("done", time.time()))
+            tools = ", ".join(c["tool"] for c in result["tool_calls"]) or "none"
+            times = " ".join(f"{label}={t - start:.2f}s" for label, t in checkpoints)
+            time_logger.info(f'input="{text[:100]}" | tool={tools} | {times}')
         except Exception as e:
+            if len(checkpoints) < 7:
+                checkpoints.append(("error", time.time()))
+            times = " ".join(f"{label}={t - start:.2f}s" for label, t in checkpoints)
+            time_logger.info(f'input="{text[:100]}" | tool=ERROR | {times}')
             logger.exception(f"🧰💥 agent_bridge: tool-routing failed: {e}")
             q.put("Sorry, I'm having trouble reaching that system right now. Could you try again?")
         finally:
@@ -54,7 +102,13 @@ def generate(text: str, history: Optional[list[dict]] = None, **_ignored) -> Gen
     threading.Thread(target=worker, daemon=True, name="agent-bridge-worker").start()
 
     while True:
-        item = q.get()
+        if abort_event is not None and abort_event.is_set():
+            logger.info("🧰🛑 agent_bridge: generation superseded, stopping consumption early")
+            return
+        try:
+            item = q.get(timeout=0.1)
+        except queue.Empty:
+            continue
         if item is _SENTINEL:
             break
         yield item

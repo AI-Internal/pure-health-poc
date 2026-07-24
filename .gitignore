@@ -5,6 +5,7 @@ code/.env
 .server.pid
 server.log
 server.err.log
+server_time_logs.log
 __pycache__/
 *.pyc
 wheels/

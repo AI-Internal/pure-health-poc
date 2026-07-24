@@ -831,6 +831,7 @@ class SpeechPipelineManager:
                 self.running_generation.llm_generator = agent_bridge.generate(
                     text=txt,
                     history=self.history,
+                    abort_event=self.stop_llm_request_event,
                 )
             else:
                 self.running_generation.llm_generator = self.llm.generate(
