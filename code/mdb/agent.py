@@ -34,11 +34,14 @@ TOOL_SPECS = {
         "description": (
             "Confirm the caller's identity before helping with anything else. Call this "
             "whenever the caller states their name and/or policy ID, even if only one of the "
-            "two was given - the tool result will say what's still missing."
+            "two was given - the tool result will say what's still missing. If the caller's "
+            "utterance doesn't actually contain a name or policy ID (e.g. it's an unrelated "
+            "question, or unclear/garbled audio), omit that parameter entirely from the "
+            "function call - never guess, infer, or invent a value from unrelated words."
         ),
         "parameters": {
-            "name": {"type": "string", "description": "the caller's stated name, if given this turn"},
-            "policy_id": {"type": "string", "description": "the caller's stated policy ID, if given this turn, e.g. 'CL0002'"},
+            "name": {"type": "string", "description": "the caller's stated name, ONLY if actually given this turn - omit this parameter otherwise"},
+            "policy_id": {"type": "string", "description": "the caller's stated policy ID, ONLY if actually given this turn, e.g. 'CL0002' - omit this parameter otherwise, never guess"},
         },
         "required": [],
     },
@@ -236,10 +239,21 @@ def _names_match(spoken: str, on_file: str) -> bool:
     return bool(spoken_words and file_words and spoken_words & file_words)
 
 
+# Real policy IDs look like "CL0002" - letters directly followed by digits, no spaces.
+# tool_choice="required" can force the model to call verify_identity even when the caller's
+# utterance is unrelated/garbled (STT noise, an off-topic question, etc.), and it sometimes
+# fills policy_id with whatever noun it finds instead of leaving it blank. Validating the
+# shape here (rather than trusting "non-empty string") stops a hallucinated value like "body"
+# from triggering a real (doomed) lookup instead of the correct "please provide it" response.
+_POLICY_ID_RE = re.compile(r"^[A-Za-z]{1,5}\d{1,8}$")
+
+
 def _run_tool(client: OpenAI, name: str, args: dict) -> dict:
     if name == "verify_identity":
         caller_name = (args.get("name") or "").strip()
         policy_id = (args.get("policy_id") or "").strip()
+        if policy_id and not _POLICY_ID_RE.match(policy_id):
+            policy_id = ""  # doesn't look like a real policy ID -- treat as not actually given
         if not caller_name or not policy_id:
             missing = " and ".join(n for n, v in (("name", caller_name), ("policy ID", policy_id)) if not v)
             return {"kind": "verify", "ok": False,
@@ -365,7 +379,7 @@ def _recover_from_failed_tool(err: BadRequestError):
     if not m or m.group(1) not in ALL_TOOLS:
         return None
     try:
-        args = json.loads(m.group(2))
+        args = json.loads(m.group(2)) or {}
     except json.JSONDecodeError:
         args = {}
     return m.group(1), args
@@ -472,7 +486,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
     for tc in tool_calls:
         name = tc.function.name
         try:
-            args = json.loads(tc.function.arguments or "{}")
+            args = json.loads(tc.function.arguments or "{}") or {}
         except json.JSONDecodeError:
             args = {}
         result = _run_tool(client, name, args)

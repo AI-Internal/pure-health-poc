@@ -27,6 +27,19 @@ logger = logging.getLogger(__name__)
 
 _SENTINEL = object()
 
+# Speculative partial-transcript generations can fire multiple times per utterance as the
+# turn-detection model's prediction evolves (see speech_pipeline_manager.py's on_potential_sentence).
+# Each one that reaches Groq/Salesforce is a real, non-cancellable API call -- and Groq's rate
+# limit here is tokens-PER-MINUTE, not just concurrency, so firing 2-3x per utterance burns
+# through the budget fast and causes silent multi-second retry-backoff delays (openai's client
+# retries 429s transparently) on the legitimate request too. Wait briefly before spending any
+# real API call, so a newer generation superseding this one cancels it before it ever starts.
+DEBOUNCE_SECONDS = 0.6
+
+# Bounds token cost per call so a long-running conversation doesn't creep toward the TPM limit
+# just from re-sending an ever-growing history on every single turn.
+MAX_HISTORY_MESSAGES = 16
+
 # Dedicated, compact per-turn timing log -- separate from server.log so it's easy to
 # scan on its own. One line per user turn: input, tool used, up to 7 timing checkpoints.
 _TIME_LOG_PATH = Path(__file__).resolve().parent.parent / "server_time_logs.log"
@@ -61,7 +74,7 @@ def generate(
     """
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if history:
-        messages.extend(history)
+        messages.extend(history[-MAX_HISTORY_MESSAGES:])
     messages.append({"role": "user", "content": text})
 
     q: queue.Queue = queue.Queue()
@@ -110,6 +123,18 @@ def generate(
             q.put("Sorry, I'm having trouble reaching that system right now. Could you try again?")
         finally:
             q.put(_SENTINEL)
+
+    # Debounce before starting any real work. is_greeting() checks skip this -- greetings
+    # never touch Groq/Salesforce anyway, so there's nothing to save by delaying them.
+    if not is_greeting(text):
+        waited = 0.0
+        step = 0.05
+        while waited < DEBOUNCE_SECONDS:
+            if abort_event is not None and abort_event.is_set():
+                logger.info("🧰🛑 agent_bridge: generation superseded during debounce, never started")
+                return
+            time.sleep(step)
+            waited += step
 
     threading.Thread(target=worker, daemon=True, name="agent-bridge-worker").start()
 
