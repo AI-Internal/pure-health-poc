@@ -38,8 +38,9 @@ class Config:
     reranking_model: str = _get("RERANKING_MODEL")
 
     # Agent LLM (router: tool selection + answer generation).
-    # 'groq' (cloud, fast/reliable tool-calling) or 'ollama' (local, private, less
-    # reliable tool-calling with small models) -- one switch, no code changes needed.
+    # 'groq' (cloud, fast/reliable tool-calling), 'ollama' (local, private, less reliable
+    # tool-calling with small models), or 'deepseek' (cloud, OpenAI-compatible) -- one
+    # switch, no code changes needed.
     agent_llm_provider: str = _get("AGENT_LLM_PROVIDER", "groq")
 
     groq_api_key: str = _get("GROQ_API_KEY")
@@ -48,6 +49,14 @@ class Config:
 
     ollama_agent_base_url: str = _get("OLLAMA_AGENT_BASE_URL", "http://127.0.0.1:11434/v1")
     ollama_agent_model: str = _get("OLLAMA_AGENT_MODEL", "llama3.1:8b")
+
+    deepseek_api_key: str = _get("DEEPSEEK_API_KEY")
+    deepseek_base_url: str = _get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    # NOTE: this endpoint's models (deepseek-v4-flash/deepseek-v4-pro) default to "thinking
+    # mode", which rejects tool_choice="required" and leaks tool-call scratch tokens into
+    # streamed content -- explicitly disabled per-request via extra_body, see _extra_body()
+    # in mdb/agent.py. tool_choice="required" is used for every provider as a result.
+    deepseek_model: str = _get("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
     kb_top_k: int = int(_get("KB_TOP_K", "4") or "4")
 
@@ -85,7 +94,11 @@ class Config:
 
     def agent_model(self) -> str:
         """Model name for the active agent_llm_provider."""
-        return self.ollama_agent_model if self.agent_llm_provider == "ollama" else self.groq_model
+        if self.agent_llm_provider == "ollama":
+            return self.ollama_agent_model
+        if self.agent_llm_provider == "deepseek":
+            return self.deepseek_model
+        return self.groq_model
 
     def embedding_spec(self) -> dict:
         """JSON spec MindsDB expects for `embedding_model`."""

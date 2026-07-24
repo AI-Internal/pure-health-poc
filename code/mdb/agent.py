@@ -147,9 +147,23 @@ def _client() -> OpenAI:
     if cfg.agent_llm_provider == "ollama":
         # Ollama's OpenAI-compatible endpoint doesn't check the key; any non-empty string works.
         return OpenAI(base_url=cfg.ollama_agent_base_url, api_key="ollama")
+    if cfg.agent_llm_provider == "deepseek":
+        if not cfg.deepseek_api_key:
+            raise RuntimeError("DEEPSEEK_API_KEY is missing in .env (or set AGENT_LLM_PROVIDER=groq/ollama)")
+        return OpenAI(base_url=cfg.deepseek_base_url, api_key=cfg.deepseek_api_key)
     if not cfg.groq_api_key:
-        raise RuntimeError("GROQ_API_KEY is missing in .env (or set AGENT_LLM_PROVIDER=ollama)")
+        raise RuntimeError("GROQ_API_KEY is missing in .env (or set AGENT_LLM_PROVIDER=ollama/deepseek)")
     return OpenAI(base_url=cfg.groq_base_url, api_key=cfg.groq_api_key)
+
+
+def _extra_body() -> dict:
+    """DeepSeek's available models here default to 'thinking mode', which rejects
+    tool_choice='required' outright and leaks its internal tool-call scratch format
+    (DSML tags) into streamed content. Disabling it makes DeepSeek behave like every
+    other provider: clean structured tool_calls, tool_choice='required' honored."""
+    if cfg.agent_llm_provider == "deepseek":
+        return {"thinking": {"type": "disabled"}}
+    return {}
 
 
 def _tool_schemas(verified: bool) -> list[dict]:
@@ -209,6 +223,7 @@ def _nl_to_sql(client: OpenAI, question: str, datasource: str) -> str:
     )
     raw = client.chat.completions.create(
         model=cfg.agent_model(), messages=[{"role": "user", "content": prompt}], temperature=0,
+        extra_body=_extra_body(),
     ).choices[0].message.content or ""
     sql = re.sub(r"```[a-zA-Z]*", "", raw).replace("```", "").strip().rstrip(";")
     return sql
@@ -227,6 +242,7 @@ def _nl_to_soql(client: OpenAI, question: str, schema: str) -> str:
     )
     raw = client.chat.completions.create(
         model=cfg.agent_model(), messages=[{"role": "user", "content": prompt}], temperature=0,
+        extra_body=_extra_body(),
     ).choices[0].message.content or ""
     return re.sub(r"```[a-zA-Z]*", "", raw).replace("```", "").strip().rstrip(";")
 
@@ -344,13 +360,16 @@ def _speak(client: OpenAI, messages: list[dict], on_token) -> str:
         answer = ""
         for ev in client.chat.completions.create(
             model=cfg.agent_model(), messages=messages, temperature=0.2, stream=True,
+            extra_body=_extra_body(),
         ):
             delta = (ev.choices[0].delta.content or "") if ev.choices else ""
             if delta:
                 answer += delta
                 on_token(delta)
         return answer
-    resp = client.chat.completions.create(model=cfg.agent_model(), messages=messages, temperature=0.2)
+    resp = client.chat.completions.create(
+        model=cfg.agent_model(), messages=messages, temperature=0.2, extra_body=_extra_body(),
+    )
     return resp.choices[0].message.content or ""
 
 
@@ -439,6 +458,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
         first = client.chat.completions.create(
             model=cfg.agent_model(), messages=messages,
             tools=_tool_schemas(verified), tool_choice="required", temperature=0,
+            extra_body=_extra_body(),
         )
     except BadRequestError as e:
         _mark("routed")
@@ -471,19 +491,39 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
         return {"tool_calls": [{"tool": tool_label, "args": {}}], "answer": ans, "chunks": [], "sql": None}
     _mark("routed")
     msg = first.choices[0].message
-    tool_calls = msg.tool_calls or []
+    # The `tools` schema only lists what's allowed for this verification state (see
+    # _tool_schemas), but nothing stops a model from naming a different, unlisted function
+    # anyway -- SYSTEM_PROMPT mentions all four tools by name for context, and DeepSeek in
+    # particular doesn't strictly enforce the call against the declared schema. Filtering by
+    # the actual allowlist (not just trusting whatever name the model picked) is what makes
+    # the identity gate airtight regardless of provider.
+    allowed = set(VERIFIED_TOOLS if verified else UNVERIFIED_TOOLS)
+    tool_calls = [tc for tc in (msg.tool_calls or []) if tc.function.name in allowed]
     if not tool_calls:
-        answer = msg.content or ""
-        if on_token and answer:
+        # With tool_choice="auto" (DeepSeek's thinking-mode models don't support "required"),
+        # the model can simply decline to call anything and answer directly instead -- an
+        # insistent user ("just answer me") can talk it into doing exactly that. Trusting
+        # msg.content here would bypass both the identity gate (unverified) and the "always
+        # ground in a tool, never your own knowledge" guarantee (verified). Never use it.
+        if not verified:
+            tool_label = "verify_identity"
+            ans = "I do need your name and policy ID before I can help with that - could you give me those?"
+        else:
+            tool_label = "out_of_scope"
+            ans = ("I want to make sure I give you an accurate answer from our actual records rather "
+                   "than guess - could you rephrase that as a specific question about your policy, "
+                   "coverage, or claims?")
+        if on_token and ans:
             _mark("first_token")
-            on_token(answer)
+            on_token(ans)
         _mark("answer_complete")
-        return {"tool_calls": [], "answer": answer, "chunks": [], "sql": None}
+        return {"tool_calls": [{"tool": tool_label, "args": {}}], "answer": ans, "chunks": [], "sql": None}
 
     messages.append({"role": "assistant", "content": msg.content or "",
                      "tool_calls": [tc.model_dump() for tc in tool_calls]})
     called, aux = [], []
-    for tc in tool_calls:
+
+    def _exec_tool_call(tc) -> tuple[str, dict]:
         name = tc.function.name
         try:
             args = json.loads(tc.function.arguments or "{}") or {}
@@ -495,6 +535,36 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
         aux.append(result)
         messages.append({"role": "tool", "tool_call_id": tc.id, "name": name,
                          "content": json.dumps(result)[:6000]})
+        return name, result
+
+    just_verified = False
+    for tc in tool_calls:
+        name, result = _exec_tool_call(tc)
+        if name == "verify_identity" and not verified and result.get("ok"):
+            just_verified = True
+
+    # A single utterance can combine identity info AND a real question (e.g. "I'm Mariam,
+    # policy CL0004, what's my grace period?"). This turn's tool schema only offered
+    # verify_identity (since `verified` was False going in), so the question itself was never
+    # answered by a real tool call. Without this, _speak() -- which gets no `tools` schema at
+    # all -- would see the unanswered question in the conversation and try to fulfill it by
+    # emitting DeepSeek's raw tool-invocation syntax as plain text. Giving the model one more
+    # routing pass with the now-unlocked verified tools (tool_choice="auto", since there may
+    # genuinely be nothing left to do) lets it make a real, grounded call instead.
+    if just_verified:
+        follow = client.chat.completions.create(
+            model=cfg.agent_model(), messages=messages,
+            tools=_tool_schemas(True), tool_choice="auto", temperature=0,
+            extra_body=_extra_body(),
+        )
+        fmsg = follow.choices[0].message
+        follow_calls = [tc for tc in (fmsg.tool_calls or []) if tc.function.name in VERIFIED_TOOLS]
+        if follow_calls:
+            messages.append({"role": "assistant", "content": fmsg.content or "",
+                             "tool_calls": [tc.model_dump() for tc in follow_calls]})
+            for tc in follow_calls:
+                _exec_tool_call(tc)
+
     _mark("tool_executed")
     answer = _speak(client, messages, _wrap_on_token(on_token))
     _mark("answer_complete")
