@@ -183,6 +183,11 @@ class SpeechPipelineManager:
         self.requests_queue = Queue()
         self.running_generation: Optional[RunningGeneration] = None
 
+        # Identity verification (RAG/tools agent path). Reset per new call in
+        # TranscriptionCallbacks.trigger_greeting() -- every call re-verifies from scratch.
+        self.customer_verified: bool = False
+        self.customer_record: Optional[dict] = None
+
         # --- Threading Events ---
         self.shutdown_event = threading.Event()
         self.generator_ready_event = threading.Event()
@@ -828,10 +833,17 @@ class SpeechPipelineManager:
             # TODO: Update history management if needed
             # self.history.append({"role": "user", "content": txt}) # Example history update
             if use_agent:
+                def _on_verified(customer: dict) -> None:
+                    self.customer_verified = True
+                    self.customer_record = customer
+                    logger.info(f"🗣️🪪✅ [Gen {new_gen_id}] Identity verified: {customer.get('Name')} ({customer.get('Client__c')})")
+
                 self.running_generation.llm_generator = agent_bridge.generate(
                     text=txt,
                     history=self.history,
                     abort_event=self.stop_llm_request_event,
+                    verified=self.customer_verified,
+                    on_verified=_on_verified,
                 )
             else:
                 self.running_generation.llm_generator = self.llm.generate(

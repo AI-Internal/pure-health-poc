@@ -16,3 +16,5 @@ python query_kb.py "how do I file a claim?"              # RAG only, bypasses to
 python query_salesforce.py                               # show discovered Salesforce schema
 python query_salesforce.py --soql "SELECT Id, Name FROM Clients__c LIMIT 5"
 ```
+upload file:
+python rag_scripts/upload_file.py /path/to/your/document.pdf

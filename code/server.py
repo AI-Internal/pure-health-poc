@@ -729,9 +729,15 @@ class TranscriptionCallbacks:
         is spoken without waiting for the user to talk first.
         """
         self.tts_to_client = True
+        # Every new call starts fresh: no memory of a previous caller, and identity must be
+        # re-verified from scratch (a policy record from a prior call must never carry over).
+        self.app.state.SpeechPipelineManager.history = []
+        self.app.state.SpeechPipelineManager.customer_verified = False
+        self.app.state.SpeechPipelineManager.customer_record = None
         greeting_directive = (
-            "[The call has just connected. No one has spoken yet. "
-            "Greet the caller and ask how you can help them today.]"
+            "[The call has just connected. No one has spoken yet. Greet the caller, then ask "
+            "for their name and policy ID so you can verify their identity before helping them "
+            "further - keep it brief and natural, in the same breath as the greeting.]"
         )
         self.app.state.SpeechPipelineManager.history.append(
             {"role": "user", "content": greeting_directive}

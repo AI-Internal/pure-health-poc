@@ -23,10 +23,25 @@ from config import cfg
 from mdb.connection import run_sql
 from mdb.knowledge_base import query_kb
 
-# The LLM chooses among these. Order doesn't matter.
-ENABLED_TOOLS = ["search_policy_documents", "query_structured_data", "out_of_scope"]
+# All valid tool names (used for the failed-tool-call parsing safety net). Which subset is
+# actually offered to the LLM on a given turn depends on verification state -- see _tool_schemas().
+ALL_TOOLS = ["verify_identity", "search_policy_documents", "query_structured_data", "out_of_scope"]
+VERIFIED_TOOLS = ["search_policy_documents", "query_structured_data", "out_of_scope"]
+UNVERIFIED_TOOLS = ["verify_identity"]
 
 TOOL_SPECS = {
+    "verify_identity": {
+        "description": (
+            "Confirm the caller's identity before helping with anything else. Call this "
+            "whenever the caller states their name and/or policy ID, even if only one of the "
+            "two was given - the tool result will say what's still missing."
+        ),
+        "parameters": {
+            "name": {"type": "string", "description": "the caller's stated name, if given this turn"},
+            "policy_id": {"type": "string", "description": "the caller's stated policy ID, if given this turn, e.g. 'CL0002'"},
+        },
+        "required": [],
+    },
     "search_policy_documents": {
         "description": (
             "Explain policy RULES, PROCESSES, and DEFINITIONS from the policy documents. This is "
@@ -134,9 +149,9 @@ def _client() -> OpenAI:
     return OpenAI(base_url=cfg.groq_base_url, api_key=cfg.groq_api_key)
 
 
-def _tool_schemas() -> list[dict]:
+def _tool_schemas(verified: bool) -> list[dict]:
     out = []
-    for name in ENABLED_TOOLS:
+    for name in (VERIFIED_TOOLS if verified else UNVERIFIED_TOOLS):
         s = TOOL_SPECS[name]
         out.append({"type": "function", "function": {
             "name": name, "description": s["description"],
@@ -213,7 +228,54 @@ def _nl_to_soql(client: OpenAI, question: str, schema: str) -> str:
     return re.sub(r"```[a-zA-Z]*", "", raw).replace("```", "").strip().rstrip(";")
 
 
+def _names_match(spoken: str, on_file: str) -> bool:
+    """Loose match: any meaningful word in common. Tolerates first-name-only, STT quirks,
+    middle names, etc., while still catching a claim for a clearly different person."""
+    norm = lambda s: set(re.findall(r"[a-z']+", s.lower()))
+    spoken_words, file_words = norm(spoken), norm(on_file)
+    return bool(spoken_words and file_words and spoken_words & file_words)
+
+
 def _run_tool(client: OpenAI, name: str, args: dict) -> dict:
+    if name == "verify_identity":
+        caller_name = (args.get("name") or "").strip()
+        policy_id = (args.get("policy_id") or "").strip()
+        if not caller_name or not policy_id:
+            missing = " and ".join(n for n, v in (("name", caller_name), ("policy ID", policy_id)) if not v)
+            return {"kind": "verify", "ok": False,
+                    "note": f"Missing {missing}. Ask the caller for whichever is missing - do not "
+                            "answer any other question yet."}
+        try:
+            if cfg.sql_backend == "salesforce":
+                from mdb import salesforce as sf
+                safe_id = policy_id.replace("'", "\\'")
+                rows = sf.query(f"SELECT Id, Name, Client__c FROM Clients__c WHERE Client__c = '{safe_id}' LIMIT 1")
+            else:
+                safe_id = policy_id.replace("'", "''")
+                rows = run_sql(
+                    f"SELECT Id, Name, Client__c FROM {cfg.sql_datasource}.clients "
+                    f"WHERE Client__c = '{safe_id}' LIMIT 1"
+                ).to_dict("records")
+        except Exception as e:
+            return {"kind": "verify", "ok": False,
+                    "note": f"Lookup failed ({str(e)[:150]}). Ask the caller to repeat their name and policy ID."}
+
+        if not rows:
+            return {"kind": "verify", "ok": False,
+                    "note": f"No policy found with ID '{policy_id}'. Ask the caller to double-check their policy ID."}
+
+        record = rows[0]
+        on_file_name = (record.get("Name") or "").strip()
+        if not _names_match(caller_name, on_file_name):
+            return {"kind": "verify", "ok": False,
+                    "note": f"Policy ID '{policy_id}' exists but the name given ('{caller_name}') doesn't "
+                            "match our records. Ask them to double-check their name and policy ID - do "
+                            "NOT reveal the name on file."}
+
+        return {"kind": "verify", "ok": True, "customer": record,
+                "note": f"Identity verified: {on_file_name}, policy {policy_id}. Greet them by name "
+                        "and ask how you can help."}
+
     if name == "search_policy_documents":
         df = query_kb(args.get("query", ""), limit=cfg.kb_top_k)
         chunks = []
@@ -300,7 +362,7 @@ def _recover_from_failed_tool(err: BadRequestError):
             body = {}
     fg = (body.get("error") or {}).get("failed_generation", "") if isinstance(body, dict) else ""
     m = re.search(r"<function=([A-Za-z_]+)>\s*(\{.*\})", fg or "", re.S)
-    if not m or m.group(1) not in ENABLED_TOOLS:
+    if not m or m.group(1) not in ALL_TOOLS:
         return None
     try:
         args = json.loads(m.group(2))
@@ -309,7 +371,8 @@ def _recover_from_failed_tool(err: BadRequestError):
     return m.group(1), args
 
 
-def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) -> dict:
+def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
+           verified: bool = False, on_verified=None) -> dict:
     """Let the LLM choose tool(s), run them, then speak the grounded answer.
 
     `messages` is mutated with the assistant tool-call + tool-result turns.
@@ -317,6 +380,10 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) ->
     `on_timestamp`, if given, is called with a short label at each notable checkpoint
     ("routed", "tool_executed", "first_token", "answer_complete") -- purely for timing/
     logging, never affects control flow.
+
+    `verified` gates which tools the LLM is even offered: only `verify_identity` until True,
+    the normal three afterward. `on_verified(customer_record)` is called the moment identity
+    verification succeeds, so the caller can persist that across turns.
     """
     def _mark(label: str) -> None:
         if on_timestamp:
@@ -350,10 +417,14 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) ->
         _mark("answer_complete")
         return {"tool_calls": [{"tool": "greeting", "args": {}}], "answer": ans, "chunks": [], "sql": None}
 
+    def _maybe_verified(name: str, result: dict) -> None:
+        if name == "verify_identity" and result.get("ok") and on_verified:
+            on_verified(result["customer"])
+
     try:
         first = client.chat.completions.create(
             model=cfg.agent_model(), messages=messages,
-            tools=_tool_schemas(), tool_choice="required", temperature=0,
+            tools=_tool_schemas(verified), tool_choice="required", temperature=0,
         )
     except BadRequestError as e:
         _mark("routed")
@@ -361,6 +432,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) ->
         if rec is not None:
             name, args = rec
             result = _run_tool(client, name, args)
+            _maybe_verified(name, result)
             _mark("tool_executed")
             messages.append({"role": "system",
                              "content": f"Result from {name}:\n" + json.dumps(result)[:6000]})
@@ -371,9 +443,13 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) ->
         # Unparseable failure (empty failed_generation): under tool_choice='required' the model
         # couldn't emit a tool call -> almost always an off-topic question it refused (greetings
         # are already handled above). No second API call either way -> fast, no crash.
-        tool_label = "out_of_scope"
-        ans = ("I'm sorry, I can only help with questions about your insurance - your policies, "
-               "coverage, claims, or our network hospitals. What would you like to know?")
+        if not verified:
+            tool_label = "verify_identity"
+            ans = "Before I can help with that, could I get your name and policy ID please?"
+        else:
+            tool_label = "out_of_scope"
+            ans = ("I'm sorry, I can only help with questions about your insurance - your policies, "
+                   "coverage, claims, or our network hospitals. What would you like to know?")
         if on_token and ans:
             _mark("first_token")
             on_token(ans)
@@ -400,6 +476,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None) ->
         except json.JSONDecodeError:
             args = {}
         result = _run_tool(client, name, args)
+        _maybe_verified(name, result)
         called.append({"tool": name, "args": args})
         aux.append(result)
         messages.append({"role": "tool", "tool_call_id": tc.id, "name": name,
@@ -431,16 +508,22 @@ class Conversation:
         self.system = {"role": "system", "content": SYSTEM_PROMPT}
         self.history: list[dict] = []
         self.max_turns = max_turns
+        self.verified = False
+        self.customer: dict | None = None
 
     def _trim(self) -> None:
         limit = self.max_turns * 2
         if len(self.history) > limit:
             self.history = self.history[-limit:]
 
+    def _on_verified(self, customer: dict) -> None:
+        self.verified = True
+        self.customer = customer
+
     def ask(self, question: str, on_token=None) -> dict:
         self.history.append({"role": "user", "content": question})
         working = [self.system, *self.history]   # tool plumbing stays in `working`, not history
-        result = _route(self.client, working, on_token)
+        result = _route(self.client, working, on_token, verified=self.verified, on_verified=self._on_verified)
         self.history.append({"role": "assistant", "content": result["answer"]})
         self._trim()
         return result

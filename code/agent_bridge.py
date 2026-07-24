@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Generator, Optional
 
+from config import cfg
 from mdb.agent import SYSTEM_PROMPT, _client, _route, get_filler, is_greeting
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,8 @@ def generate(
     text: str,
     history: Optional[list[dict]] = None,
     abort_event: Optional[threading.Event] = None,
+    verified: bool = False,
+    on_verified=None,
     **_ignored,
 ) -> Generator[str, None, None]:
     """Route `text` through the tool-calling agent, yielding an instant filler then the
@@ -83,17 +86,26 @@ def generate(
 
         try:
             client = _client()
-            result = _route(client, messages, on_token, on_timestamp=on_timestamp)
+            result = _route(
+                client, messages, on_token, on_timestamp=on_timestamp,
+                verified=verified, on_verified=on_verified,
+            )
             if len(checkpoints) < 7:
                 checkpoints.append(("done", time.time()))
             tools = ", ".join(c["tool"] for c in result["tool_calls"]) or "none"
             times = " ".join(f"{label}={t - start:.2f}s" for label, t in checkpoints)
-            time_logger.info(f'input="{text[:100]}" | tool={tools} | {times}')
+            time_logger.info(
+                f'input="{text[:100]}" | tool={tools} | '
+                f'llm={cfg.agent_llm_provider}:{cfg.agent_model()} | {times}'
+            )
         except Exception as e:
             if len(checkpoints) < 7:
                 checkpoints.append(("error", time.time()))
             times = " ".join(f"{label}={t - start:.2f}s" for label, t in checkpoints)
-            time_logger.info(f'input="{text[:100]}" | tool=ERROR | {times}')
+            time_logger.info(
+                f'input="{text[:100]}" | tool=ERROR | '
+                f'llm={cfg.agent_llm_provider}:{cfg.agent_model()} | {times}'
+            )
             logger.exception(f"🧰💥 agent_bridge: tool-routing failed: {e}")
             q.put("Sorry, I'm having trouble reaching that system right now. Could you try again?")
         finally:
