@@ -390,22 +390,63 @@ def _run_tool(client: OpenAI, name: str, args: dict) -> dict:
     raise ValueError(f"unknown tool '{name}'")
 
 
+# DeepSeek's internal tag opener for its tool-call scratch format (e.g. "<｜DSML｜tool_calls>
+# <｜DSML｜invoke name=...>"). We've seen the model attempt this leak from _speak() -- which
+# never gets a `tools` schema, so it has no real function-calling channel -- in several
+# different, unrelated conversational situations (an unanswered part of a combined request,
+# an unsatisfying tool result, plain follow-up questions). Rather than patch each trigger as
+# it's discovered, this fullwidth-vertical-bar sequence never occurs in normal spoken English,
+# so treating it as an unconditional stop marker catches the leak regardless of why it happened.
+_TOOL_LEAK_MARKER = "<｜"
+
+
 def _speak(client: OpenAI, messages: list[dict], on_token) -> str:
+    fallback = "Sorry, could you say that again?"
+    marker = _TOOL_LEAK_MARKER
+    # The 2-char marker can land split across two stream chunks (e.g. one delta ending in "<",
+    # the next starting with the fullwidth bar) -- withholding the last len(marker)-1 chars
+    # from every emission, until the following chunk proves they're not the start of the
+    # marker, guarantees we never emit half of it before noticing.
+    hold = len(marker) - 1
     if on_token is not None:
-        answer = ""
+        emitted = ""
+        pending = ""
         for ev in client.chat.completions.create(
             model=cfg.agent_model(), messages=messages, temperature=0.2, stream=True,
             extra_body=_extra_body(),
         ):
             delta = (ev.choices[0].delta.content or "") if ev.choices else ""
-            if delta:
-                answer += delta
-                on_token(delta)
-        return answer
+            if not delta:
+                continue
+            buf = pending + delta
+            idx = buf.find(marker)
+            if idx != -1:
+                safe = buf[:idx]
+                if safe:
+                    emitted += safe
+                    on_token(safe)
+                pending = ""
+                break  # everything from here on is leaked tool-call syntax, not an answer
+            emit_len = max(0, len(buf) - hold)
+            safe, pending = buf[:emit_len], buf[emit_len:]
+            if safe:
+                emitted += safe
+                on_token(safe)
+        else:
+            if pending:  # stream ended clean -- the held-back tail is now confirmed safe
+                emitted += pending
+                on_token(pending)
+        if not emitted.strip():
+            on_token(fallback)
+            return fallback
+        return emitted
     resp = client.chat.completions.create(
         model=cfg.agent_model(), messages=messages, temperature=0.2, extra_body=_extra_body(),
     )
-    return resp.choices[0].message.content or ""
+    content = resp.choices[0].message.content or ""
+    idx = content.find(marker)
+    content = (content[:idx] if idx != -1 else content).strip()
+    return content or fallback
 
 
 def _flatten(aux: list[dict]) -> tuple[list, str | None]:

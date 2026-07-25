@@ -1,7 +1,7 @@
-# Meridian Health Insurance — Policy FAQ
+# Pure Health Insurance — Policy FAQ
 
 ## Filing a claim
-To file a claim, log in to the Meridian member portal or call member services with your
+To file a claim, log in to the Pure Health member portal or call member services with your
 policy number. Submit the claim within 30 days of treatment. Cashless claims at in-network
 hospitals are pre-approved at admission; reimbursement claims for out-of-network care are
 processed within 10–15 business days after all documents are submitted.
@@ -20,10 +20,10 @@ dialysis. These are covered the same as any hospitalization, subject to policy l
 
 ## Cashless process
 Cashless treatment is available at in-network hospitals. Show your policy card at admission,
-the hospital submits a pre-authorization request to Meridian, and once approved, Meridian
+the hospital submits a pre-authorization request to Pure Health, and once approved, Pure Health
 settles the bill directly with the hospital. You only pay for non-covered items and any
 applicable co-pay.
 
 ## Exclusions
 Cosmetic procedures, self-inflicted injuries, and treatment for substance abuse are not
-covered under standard Meridian policies unless required due to an accident.
+covered under standard Pure Health policies unless required due to an accident.
