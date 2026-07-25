@@ -147,6 +147,32 @@ def upload_file(path: str | Path, name: str | None = None) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# List / delete
+# --------------------------------------------------------------------------- #
+def list_sources(name: str | None = None) -> pd.DataFrame:
+    """One row per currently-ingested source file, with its chunk count.
+
+    Aggregated client-side in pandas rather than via SQL GROUP BY -- KB query support for
+    aggregates isn't guaranteed, but plain SELECT (see upload_file's id/chunk_id/source
+    columns) is what we've verified works.
+    """
+    kb_name = name or cfg.kb_name
+    df = run_sql(f"SELECT source FROM {kb_name};")
+    if df.empty:
+        return pd.DataFrame(columns=["source", "chunks"])
+    return df.groupby("source").size().reset_index(name="chunks").sort_values("source").reset_index(drop=True)
+
+
+def delete_source(source: str, name: str | None = None) -> None:
+    """Delete every chunk belonging to one previously-uploaded file (matched by its
+    original filename, e.g. 'policy_faq.md' -- the same name upload_file() stored it under)."""
+    kb_name = name or cfg.kb_name
+    safe = source.replace("'", "''")
+    run_sql(f"DELETE FROM {kb_name} WHERE source = '{safe}';")
+    print(f"[delete_source] deleted all chunks for '{source}' from '{kb_name}'.")
+
+
+# --------------------------------------------------------------------------- #
 # Query (retrieval)
 # --------------------------------------------------------------------------- #
 def query_kb(text: str, limit: int = 5, name: str | None = None) -> pd.DataFrame:
