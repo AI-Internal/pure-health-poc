@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Generator, Optional
 
 from config import cfg
-from mdb.agent import SYSTEM_PROMPT, _client, _route, get_filler, is_greeting
+from mdb.agent import SYSTEM_PROMPT, _client, _route, get_filler, get_unverified_filler, is_greeting
 
 logger = logging.getLogger(__name__)
 
@@ -83,11 +83,13 @@ def generate(
         q.put(token)
 
     def worker() -> None:
-        # Skip the "let me pull that up" filler for plain greetings/pleasantries -- nothing
-        # is actually being looked up for those, so the filler would just contradict the
-        # answer that follows (e.g. filler + "Hi there! ..." reads as nonsensical).
+        # "Let me pull that up" claims a lookup that isn't actually happening until the caller
+        # is verified (the real answer before that is just an identity request), so it gets a
+        # plain, neutral filler instead -- something to fill the round-trip silence without
+        # contradicting the answer that follows. Both are skipped for greetings/pleasantries,
+        # where nothing is being looked up either.
         if not is_greeting(text):
-            q.put(get_filler(text) + " ")
+            q.put((get_filler(text) if verified else get_unverified_filler(text)) + " ")
         start = time.time()
         # Bounded to 7 checkpoints total: "start" + up to 6 more from _route (routed,
         # tool_executed, first_token, answer_complete) plus our own final "done".

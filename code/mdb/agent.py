@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 
 from openai import OpenAI, BadRequestError
 
@@ -79,7 +80,8 @@ TOOL_SPECS = {
 }
 
 SYSTEM_PROMPT = (
-    "You are a friendly voice assistant for Meridian Health Insurance, talking to a caller on "
+    # "You are a friendly voice assistant for Meridian Health Insurance, talking to a caller on "
+    "You are a friendly voice assistant named 'Pulse' for Pure Health Insurance, talking to a caller on "
     "the phone. Identify yourself as a virtual assistant if asked - never claim to be human. "
     "Your words are spoken aloud by text-to-speech, so write exactly how a warm person SPEAKS, "
     "not how they write.\n"
@@ -112,9 +114,23 @@ FILLERS = [
     "Give me just a second to look that up for you.",
 ]
 
+# Used instead of FILLERS while the caller isn't verified yet -- "let me pull that up" claims
+# a lookup that isn't actually happening (the real answer is just an identity request), but
+# going completely silent during that round trip reads as an unresponsive/frozen call.
+UNVERIFIED_FILLERS = [
+    "Sure, one moment.",
+    "Okay, just a second.",
+    "Alright, hold on one moment.",
+    "Sure, give me just a second.",
+]
+
 
 def get_filler(question: str) -> str:
     return FILLERS[len(question) % len(FILLERS)]
+
+
+def get_unverified_filler(question: str) -> str:
+    return UNVERIFIED_FILLERS[len(question) % len(UNVERIFIED_FILLERS)]
 
 
 # Plain greetings/pleasantries ("hi", "thanks", "bye") routinely fail to produce a valid
@@ -126,24 +142,43 @@ _OPENING_RE = re.compile(
     r"how\s*(are|'re)\s*you|what'?s\s*up)\b",
     re.IGNORECASE,
 )
-_CLOSING_RE = re.compile(
-    r"^\s*(thanks?|thank\s*you|cheers|bye|goodbye|see\s*you|take\s*care)\b",
+_THANKS_RE = re.compile(r"^\s*(thanks?|thank\s*you|cheers)\b", re.IGNORECASE)
+# Covers both explicit sign-offs ("bye", "take care") and the far more common way a caller
+# ends a call after being asked "anything else?" -- just declining ("no", "nothing", "nope",
+# "that's all", "I'm good"). Without these, e.g. "Nothing." isn't recognized as closing at all:
+# it falls through to the same forced tool-calling path as a real question, which means a
+# filler ("Sure, let me pull that up for you...") gets spoken and a tool gets called for
+# literally nothing, before the LLM realizes there's nothing to do and says goodbye anyway.
+_FAREWELL_RE = re.compile(
+    r"^\s*(bye|goodbye|see\s*you|take\s*care|"
+    r"no(pe|,?\s*thanks?|\s*thank\s*you)?|nah|"
+    r"nothing(\s*else)?|that'?s?\s*(all|it)|that'?ll\s*be\s*all|"
+    r"i'?m\s*(good|all\s*set)|not\s*(right\s*now|really))\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 
 
 def is_greeting(text: str) -> bool:
     text = text.strip()
-    return bool(_OPENING_RE.match(text) or _CLOSING_RE.match(text))
+    return bool(_OPENING_RE.match(text) or _THANKS_RE.match(text) or _FAREWELL_RE.match(text))
 
 
 def greeting_reply(text: str) -> str:
-    if _CLOSING_RE.match(text.strip()):
+    text = text.strip()
+    if _THANKS_RE.match(text):
         return "You're welcome! Anything else I can help you with?"
-    return "Hi there! I'm Meridian's virtual assistant. What can I help you with today?"
+    if _FAREWELL_RE.match(text):
+        return "Alright, take care! Feel free to reach out if you need anything else. Bye for now."
+    # return "Hi there! I'm Meridian's virtual assistant. What can I help you with today?"
+    return "Hi there! I'm Pulse, Pure Health's virtual assistant. What can I help you with today?"
 
 
+@lru_cache(maxsize=1)
 def _client() -> OpenAI:
+    # cfg is loaded once at process start and never changes, so one OpenAI client (and its
+    # underlying HTTP connection pool) can be reused for the whole process -- agent_bridge.py
+    # was calling this fresh on every single turn, paying a new TCP+TLS handshake to the
+    # provider on every request instead of reusing a warm connection.
     if cfg.agent_llm_provider == "ollama":
         # Ollama's OpenAI-compatible endpoint doesn't check the key; any non-empty string works.
         return OpenAI(base_url=cfg.ollama_agent_base_url, api_key="ollama")

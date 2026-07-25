@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mdb.agent import Conversation, get_filler
 
 END_WORDS = {"bye", "goodbye", "exit", "quit", "q", "that's all", "thats all",
-             "no thanks", "nothing", "done", "stop"}
+             "no thanks", "nothing", "done", "stop", "end", "end call", "end chat", 
+             "end conversation", "no thank you"}
 
 
 def main() -> None:
