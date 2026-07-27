@@ -480,7 +480,7 @@ def _recover_from_failed_tool(err: BadRequestError):
     return m.group(1), args
 
 
-def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
+def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None, on_tool=None,
            verified: bool = False, on_verified=None) -> dict:
     """Let the LLM choose tool(s), run them, then speak the grounded answer.
 
@@ -490,6 +490,9 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
     ("routed", "tool_executed", "first_token", "answer_complete") -- purely for timing/
     logging, never affects control flow.
 
+    `on_tool`, if given, is called with the tool name as soon as it's chosen (before it
+    runs) -- purely informational, e.g. for a UI showing live routing status.
+
     `verified` gates which tools the LLM is even offered: only `verify_identity` until True,
     the normal three afterward. `on_verified(customer_record)` is called the moment identity
     verification succeeds, so the caller can persist that across turns.
@@ -497,6 +500,10 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
     def _mark(label: str) -> None:
         if on_timestamp:
             on_timestamp(label)
+
+    def _mark_tool(name: str) -> None:
+        if on_tool:
+            on_tool(name)
 
     def _wrap_on_token(cb):
         """Fires the 'first_token' checkpoint once, then forwards every token as before."""
@@ -519,6 +526,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
     if is_greeting(last_user_text):
         ans = greeting_reply(last_user_text)
         _mark("routed")
+        _mark_tool("greeting")
         _mark("tool_executed")
         if on_token and ans:
             _mark("first_token")
@@ -541,6 +549,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
         rec = _recover_from_failed_tool(e)
         if rec is not None:
             name, args = rec
+            _mark_tool(name)
             result = _run_tool(client, name, args)
             _maybe_verified(name, result)
             _mark("tool_executed")
@@ -560,6 +569,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
             tool_label = "out_of_scope"
             ans = ("I'm sorry, I can only help with questions about your insurance - your policies, "
                    "coverage, claims, or our network hospitals. What would you like to know?")
+        _mark_tool(tool_label)
         if on_token and ans:
             _mark("first_token")
             on_token(ans)
@@ -589,6 +599,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
             ans = ("I want to make sure I give you an accurate answer from our actual records rather "
                    "than guess - could you rephrase that as a specific question about your policy, "
                    "coverage, or claims?")
+        _mark_tool(tool_label)
         if on_token and ans:
             _mark("first_token")
             on_token(ans)
@@ -597,6 +608,8 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
 
     messages.append({"role": "assistant", "content": msg.content or "",
                      "tool_calls": [tc.model_dump() for tc in tool_calls]})
+    for tc in tool_calls:
+        _mark_tool(tc.function.name)
     called, aux = [], []
 
     def _exec_tool_call(tc) -> tuple[str, dict]:
@@ -639,6 +652,7 @@ def _route(client: OpenAI, messages: list[dict], on_token, on_timestamp=None,
             messages.append({"role": "assistant", "content": fmsg.content or "",
                              "tool_calls": [tc.model_dump() for tc in follow_calls]})
             for tc in follow_calls:
+                _mark_tool(tc.function.name)
                 _exec_tool_call(tc)
 
     _mark("tool_executed")

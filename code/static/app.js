@@ -18,6 +18,21 @@ const messagesDiv = document.getElementById("messages");
 const speedSlider = document.getElementById("speedSlider");
 speedSlider.disabled = true;  // start disabled
 
+// Phone-screen (call view) elements
+const avatarWrap = document.getElementById("avatarWrap");
+const avatarCore = document.getElementById("avatarCore");
+const callStatusText = document.getElementById("callStatusText");
+const callStatusSub = document.getElementById("callStatusSub");
+const liveCaptionEl = document.getElementById("liveCaption");
+
+// Agent activity (left pane) elements
+const activityCurrentEl = document.getElementById("activityCurrent");
+const activityIconEl = document.getElementById("activityIcon");
+const activityToolNameEl = document.getElementById("activityToolName");
+const activityStageEl = document.getElementById("activityStage");
+const activityProgressEl = document.getElementById("activityProgress");
+const activityLogEl = document.getElementById("activityLog");
+
 let socket = null;
 let audioContext = null;
 let mediaStream = null;
@@ -34,6 +49,132 @@ const BG_AMBIENCE_VOLUME = 0.09;
 let chatHistory = [];
 let typingUser = "";
 let typingAssistant = "";
+let typingUserRaw = "";
+let typingAssistantRaw = "";
+
+// --- Agent tool activity: friendly display names/icons for the tool-routing agent ---
+const TOOL_META = {
+  greeting: { name: "Greeting Handler", icon: "👋", color: "var(--tool-greeting)" },
+  verify_identity: { name: "Identity Verification", icon: "🪪", color: "var(--tool-verify_identity)" },
+  search_policy_documents: { name: "Policy Knowledge Base", icon: "📚", color: "var(--tool-search_policy_documents)" },
+  query_structured_data: { name: "Structured Data Lookup", icon: "🗄️", color: "var(--tool-query_structured_data)" },
+  out_of_scope: { name: "Scope Check", icon: "🚫", color: "var(--tool-out_of_scope)" },
+};
+const DEFAULT_TOOL_META = { name: "Routing…", icon: "🧭", color: "var(--tool-default)" };
+
+const STAGE_META = {
+  start: { label: "Analyzing your request…", progress: 12, done: false },
+  routed: { label: "Selecting the right tool…", progress: 32, done: false },
+  tool_executed: { label: "Tool finished — gathering results…", progress: 62, done: false },
+  first_token: { label: "Composing the answer…", progress: 85, done: false },
+  answer_complete: { label: "Response ready", progress: 100, done: true },
+  error: { label: "Ran into an error", progress: 100, done: true, error: true },
+};
+
+let currentToolKey = null;
+let currentStageKey = null;
+
+function handleToolStatus(kind, detail) {
+  if (kind === "stage") {
+    if (detail === "start") {
+      currentToolKey = null;
+    }
+    currentStageKey = detail;
+    updateActivityCard();
+    if (detail === "answer_complete" || detail === "error") {
+      logActivityEntry();
+    }
+    return;
+  }
+  if (kind === "tool") {
+    currentToolKey = detail;
+    updateActivityCard();
+  }
+}
+
+function updateActivityCard() {
+  const toolMeta = currentToolKey ? (TOOL_META[currentToolKey] || DEFAULT_TOOL_META) : DEFAULT_TOOL_META;
+  const stageMeta = STAGE_META[currentStageKey] || STAGE_META.start;
+
+  activityCurrentEl.classList.remove("idle");
+  activityCurrentEl.style.setProperty("--tool-color", toolMeta.color);
+  activityIconEl.textContent = toolMeta.icon;
+  activityIconEl.style.setProperty("--tool-color", toolMeta.color);
+  activityToolNameEl.textContent = toolMeta.name;
+
+  const marker = stageMeta.done
+    ? `<span class="spinner ${stageMeta.error ? "" : "done"}"></span>`
+    : `<span class="spinner"></span>`;
+  activityStageEl.innerHTML = marker + escapeHtml(stageMeta.label);
+  activityProgressEl.style.width = stageMeta.progress + "%";
+  activityProgressEl.style.setProperty("--tool-color", toolMeta.color);
+}
+
+function logActivityEntry() {
+  document.getElementById("activityEmpty")?.remove();
+  const toolMeta = currentToolKey ? (TOOL_META[currentToolKey] || DEFAULT_TOOL_META) : DEFAULT_TOOL_META;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+
+  const entry = document.createElement("div");
+  entry.className = "log-entry";
+  entry.innerHTML = `
+    <div class="log-icon" style="--tool-color:${toolMeta.color}">${toolMeta.icon}</div>
+    <div class="log-text">
+      <b>${escapeHtml(toolMeta.name)}</b> ${currentStageKey === "error" ? "ran into an error" : "answered the question"}
+      <span class="log-time">${hh}:${mm}:${ss}</span>
+    </div>`;
+  // .activity-log uses column-reverse, so appending keeps the newest entry visually on top.
+  activityLogEl.appendChild(entry);
+  while (activityLogEl.children.length > 12) {
+    activityLogEl.removeChild(activityLogEl.firstChild);
+  }
+}
+
+function resetActivityPane() {
+  currentToolKey = null;
+  currentStageKey = null;
+  activityCurrentEl.classList.add("idle");
+  activityCurrentEl.style.removeProperty("--tool-color");
+  activityIconEl.textContent = "💤";
+  activityIconEl.style.removeProperty("--tool-color");
+  activityToolNameEl.textContent = "Idle";
+  activityStageEl.textContent = "Waiting for a question…";
+  activityProgressEl.style.width = "0%";
+  activityLogEl.innerHTML = '<div class="activity-empty" id="activityEmpty">Tool usage will appear here as the assistant answers.</div>';
+}
+
+// --- Phone-screen call state (avatar + status text + live caption) ---
+const CALL_STATES = {
+  idle:       { icon: "☎️",  text: "Not connected",     sub: "Press play to start the call" },
+  connecting: { icon: "📡",  text: "Connecting…",        sub: "Setting up microphone and audio" },
+  listening:  { icon: "🎙️", text: "Listening…",         sub: "Speak now — Pulse is on the line" },
+  speaking:   { icon: "💬",  text: "Pulse is speaking…", sub: "" },
+  stopped:    { icon: "☎️",  text: "Call ended",         sub: "Press play to start a new call" },
+  error:      { icon: "⚠️",  text: "Connection error",   sub: "Check mic permissions and try again" },
+};
+
+function setCallState(state) {
+  const s = CALL_STATES[state] || CALL_STATES.idle;
+  avatarWrap.classList.toggle("active", state === "listening" || state === "speaking" || state === "connecting");
+  avatarWrap.classList.toggle("speaking", state === "speaking");
+  avatarCore.textContent = s.icon;
+  callStatusText.textContent = s.text;
+  callStatusSub.textContent = s.sub;
+}
+
+function updateLiveCaption() {
+  const speakerLabel = typingAssistantRaw ? "Pulse: " : "You: ";
+  const text = typingAssistantRaw || typingUserRaw;
+  if (text && text.trim()) {
+    liveCaptionEl.textContent = speakerLabel + text;
+    liveCaptionEl.classList.add("visible");
+  } else {
+    liveCaptionEl.classList.remove("visible");
+  }
+}
 
 // --- batching + fixed 8‑byte header setup ---
 const BATCH_SAMPLES = 2048;
@@ -133,8 +274,10 @@ async function startRawPcmCapture() {
     const source = audioContext.createMediaStreamSource(stream);
     source.connect(micWorkletNode);
     statusDiv.textContent = "Recording...";
+    setCallState("listening");
   } catch (err) {
     statusDiv.textContent = "Mic access denied.";
+    setCallState("error");
     console.error(err);
   }
 }
@@ -155,6 +298,7 @@ async function setupTTSPlayback() {
           "TTS playback started. Reason: ttsWorkletNode Event ttsPlaybackStarted."
         );
         socket.send(JSON.stringify({ type: 'tts_start' }));
+        setCallState("speaking");
       }
     } else if (type === 'ttsPlaybackStopped') {
       if (isTTSPlaying && socket && socket.readyState === WebSocket.OPEN) {
@@ -163,6 +307,7 @@ async function setupTTSPlayback() {
           "TTS playback stopped. Reason: ttsWorkletNode Event ttsPlaybackStopped."
         );
         socket.send(JSON.stringify({ type: 'tts_stop' }));
+        setCallState(socket && socket.readyState === WebSocket.OPEN ? "listening" : "idle");
       }
     }
   };
@@ -219,30 +364,37 @@ function cleanupAudio() {
 
 function renderMessages() {
   messagesDiv.innerHTML = "";
-  chatHistory.forEach(msg => {
-    const bubble = document.createElement("div");
-    bubble.className = `bubble ${msg.role}`;
-    bubble.textContent = msg.content;
-    messagesDiv.appendChild(bubble);
-  });
-  if (typingUser) {
-    const typing = document.createElement("div");
-    typing.className = "bubble user typing";
-    typing.innerHTML = typingUser + '<span style="opacity:.6;">✏️</span>';
-    messagesDiv.appendChild(typing);
-  }
-  if (typingAssistant) {
-    const typing = document.createElement("div");
-    typing.className = "bubble assistant typing";
-    typing.innerHTML = typingAssistant + '<span style="opacity:.6;">✏️</span>';
-    messagesDiv.appendChild(typing);
+  if (!chatHistory.length && !typingUser && !typingAssistant) {
+    messagesDiv.innerHTML = '<div class="transcript-empty" id="transcriptEmpty">Conversation will appear here.</div>';
+  } else {
+    chatHistory.forEach(msg => {
+      const bubble = document.createElement("div");
+      bubble.className = `bubble ${msg.role}`;
+      bubble.textContent = msg.content;
+      messagesDiv.appendChild(bubble);
+    });
+    if (typingUser) {
+      const typing = document.createElement("div");
+      typing.className = "bubble user typing";
+      typing.innerHTML = typingUser + '<span style="opacity:.6;">✏️</span>';
+      messagesDiv.appendChild(typing);
+    }
+    if (typingAssistant) {
+      const typing = document.createElement("div");
+      typing.className = "bubble assistant typing";
+      typing.innerHTML = typingAssistant + '<span style="opacity:.6;">✏️</span>';
+      messagesDiv.appendChild(typing);
+    }
   }
   messagesDiv.scrollTop = messagesDiv.scrollHeight;
+  updateLiveCaption();
 }
 
-function handleJSONMessage({ type, content }) {
+function handleJSONMessage({ type, content, kind, detail }) {
   if (type === "partial_user_request") {
-    typingUser = content?.trim() ? escapeHtml(content) : "";
+    typingUserRaw = content?.trim() ? content : "";
+    typingUser = typingUserRaw ? escapeHtml(typingUserRaw) : "";
+    if (typingUserRaw) setCallState("listening");
     renderMessages();
     return;
   }
@@ -251,11 +403,13 @@ function handleJSONMessage({ type, content }) {
       chatHistory.push({ role: "user", content, type: "final" });
     }
     typingUser = "";
+    typingUserRaw = "";
     renderMessages();
     return;
   }
   if (type === "partial_assistant_answer") {
-    typingAssistant = content?.trim() ? escapeHtml(content) : "";
+    typingAssistantRaw = content?.trim() ? content : "";
+    typingAssistant = typingAssistantRaw ? escapeHtml(typingAssistantRaw) : "";
     renderMessages();
     return;
   }
@@ -264,7 +418,12 @@ function handleJSONMessage({ type, content }) {
       chatHistory.push({ role: "assistant", content, type: "final" });
     }
     typingAssistant = "";
+    typingAssistantRaw = "";
     renderMessages();
+    return;
+  }
+  if (type === "tool_status") {
+    handleToolStatus(kind, detail);
     return;
   }
   if (type === "tts_chunk") {
@@ -281,6 +440,7 @@ function handleJSONMessage({ type, content }) {
     }
     isTTSPlaying = false;
     ignoreIncomingTTS = false;
+    setCallState(socket && socket.readyState === WebSocket.OPEN ? "listening" : "idle");
     return;
   }
   if (type === "stop_tts") {
@@ -291,6 +451,7 @@ function handleJSONMessage({ type, content }) {
     ignoreIncomingTTS = true;
     console.log("TTS playback stopped. Reason: tts_interruption.");
     socket.send(JSON.stringify({ type: 'tts_stop' }));
+    setCallState(socket && socket.readyState === WebSocket.OPEN ? "listening" : "idle");
     return;
   }
 }
@@ -308,7 +469,9 @@ function escapeHtml(str) {
 document.getElementById("clearBtn").onclick = () => {
   chatHistory = [];
   typingUser = typingAssistant = "";
+  typingUserRaw = typingAssistantRaw = "";
   renderMessages();
+  resetActivityPane();
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'clear_history' }));
   }
@@ -331,6 +494,8 @@ document.getElementById("startBtn").onclick = async () => {
     return;
   }
   statusDiv.textContent = "Initializing connection...";
+  setCallState("connecting");
+  resetActivityPane();
 
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   socket = new WebSocket(`${wsProto}//${location.host}/ws`);
@@ -359,13 +524,15 @@ document.getElementById("startBtn").onclick = async () => {
     flushRemainder();
     cleanupAudio();
     speedSlider.disabled = true;
+    setCallState("stopped");
   };
 
   socket.onerror = (err) => {
     statusDiv.textContent = "Connection error.";
     cleanupAudio();
     console.error(err);
-    speedSlider.disabled = true; 
+    speedSlider.disabled = true;
+    setCallState("error");
   };
 };
 
@@ -376,6 +543,7 @@ document.getElementById("stopBtn").onclick = () => {
   }
   cleanupAudio();
   statusDiv.textContent = "Stopped.";
+  setCallState("stopped");
 };
 
 document.getElementById("copyBtn").onclick = () => {
@@ -390,3 +558,5 @@ document.getElementById("copyBtn").onclick = () => {
 
 // First render
 renderMessages();
+setCallState("idle");
+resetActivityPane();

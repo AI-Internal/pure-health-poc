@@ -15,7 +15,7 @@ from mdb.agent import Conversation, get_filler
 
 END_WORDS = {"bye", "goodbye", "exit", "quit", "q", "that's all", "thats all",
              "no thanks", "nothing", "done", "stop", "end", "end call", "end chat", 
-             "end conversation", "no thank you"}
+             "end conversation", "no thank you", "no", "nope"}
 
 
 def main() -> None:

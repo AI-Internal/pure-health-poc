@@ -58,6 +58,7 @@ def generate(
     abort_event: Optional[threading.Event] = None,
     verified: bool = False,
     on_verified=None,
+    on_tool_status=None,
     **_ignored,
 ) -> Generator[str, None, None]:
     """Route `text` through the tool-calling agent, yielding an instant filler then the
@@ -82,7 +83,17 @@ def generate(
     def on_token(token: str) -> None:
         q.put(token)
 
+    def _tool_status(stage: str, detail: str) -> None:
+        # Purely informational -- lets the UI narrate what the agent is doing right now.
+        # Never raise out of a status callback; a UI-only feature must not break routing.
+        if on_tool_status:
+            try:
+                on_tool_status(stage, detail)
+            except Exception:
+                logger.exception("🧰📡💥 agent_bridge: on_tool_status callback failed")
+
     def worker() -> None:
+        _tool_status("stage", "start")
         # "Let me pull that up" claims a lookup that isn't actually happening until the caller
         # is verified (the real answer before that is just an identity request), so it gets a
         # plain, neutral filler instead -- something to fill the round-trip silence without
@@ -98,11 +109,15 @@ def generate(
         def on_timestamp(label: str) -> None:
             if len(checkpoints) < 7:
                 checkpoints.append((label, time.time()))
+            _tool_status("stage", label)
+
+        def on_tool(name: str) -> None:
+            _tool_status("tool", name)
 
         try:
             client = _client()
             result = _route(
-                client, messages, on_token, on_timestamp=on_timestamp,
+                client, messages, on_token, on_timestamp=on_timestamp, on_tool=on_tool,
                 verified=verified, on_verified=on_verified,
             )
             if len(checkpoints) < 7:
@@ -123,6 +138,7 @@ def generate(
             )
             logger.exception(f"🧰💥 agent_bridge: tool-routing failed: {e}")
             q.put("Sorry, I'm having trouble reaching that system right now. Could you try again?")
+            _tool_status("stage", "error")
         finally:
             q.put(_SENTINEL)
 

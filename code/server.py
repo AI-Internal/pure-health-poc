@@ -790,6 +790,24 @@ class TranscriptionCallbacks:
                     "content": txt
                 })
 
+    def on_tool_status(self, kind: str, detail: str):
+        """
+        Callback invoked as agent_bridge routes/executes a tool for the current generation.
+
+        Purely informational -- relayed to the client so the UI can narrate live what the
+        agent is doing (e.g. which tool it picked) while the answer is still being produced.
+
+        Args:
+            kind: "stage" (pipeline checkpoint, e.g. "routed", "tool_executed") or
+                  "tool" (the tool name chosen for this turn).
+            detail: the checkpoint label or tool name, depending on `kind`.
+        """
+        self.message_queue.put_nowait({
+            "type": "tool_status",
+            "kind": kind,
+            "detail": detail
+        })
+
     def on_recording_start(self):
         """
         Callback invoked when the audio input processor starts recording user speech.
@@ -925,6 +943,7 @@ async def websocket_endpoint(ws: WebSocket):
 
     # Assign callback to the SpeechPipelineManager (global component)
     app.state.SpeechPipelineManager.on_partial_assistant_text = callbacks.on_partial_assistant_text
+    app.state.SpeechPipelineManager.on_tool_status = callbacks.on_tool_status
 
     # Create tasks for handling different responsibilities
     # Pass the 'callbacks' instance to tasks that need connection-specific state

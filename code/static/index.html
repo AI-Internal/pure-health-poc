@@ -4,18 +4,31 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Real-Time Voice Chat</title>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:400,500,700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:400,500,600,700&display=swap">
   <style>
     :root {
-      /* Colors for a serious and neat look */
-      --primary: #2c3e50;               /* Deep slate */
-      --secondary: #e0e0e0;             /* Light gray */
-      --bubble-user: #2c3e50;           /* User message bubble */
-      --bubble-user-text: #ffffff;      /* White text for user bubble */
-      --bubble-assistant: #dcdcdc;      /* Assistant message bubble */
-      --bubble-assistant-text: #333333; /* Dark gray text for assistant bubble */
-      --bg: #f4f4f4;                    /* Very light gray page background */
-      --shadow: 0 2px 8px rgba(0,0,0,0.15);
+      --primary: #2c3e50;
+      --primary-light: #3d5872;
+      --accent: #4fd1c5;
+      --bg-glass: rgba(20, 27, 36, 0.62);
+      --bg-glass-light: rgba(255, 255, 255, 0.06);
+      --border-glass: rgba(255, 255, 255, 0.09);
+      --text-light: #f4f6f8;
+      --text-dim: #9fb0c0;
+      --bubble-user: #2c3e50;
+      --bubble-user-text: #ffffff;
+      --bubble-assistant: #eef1f4;
+      --bubble-assistant-text: #263140;
+      --shadow: 0 8px 32px rgba(0,0,0,0.35);
+      --radius: 18px;
+
+      /* Tool accent colors */
+      --tool-greeting: #b980e0;
+      --tool-verify_identity: #e0a83f;
+      --tool-search_policy_documents: #4a9de0;
+      --tool-query_structured_data: #3fbf7f;
+      --tool-out_of_scope: #e0645f;
+      --tool-default: #8592a3;
     }
     html, body {
       height: 100%;
@@ -26,67 +39,396 @@
       font-family: 'Inter', Arial, sans-serif;
       background: url("static/background.jpg") no-repeat center center fixed;
       background-size: cover;
-      color: #222;
+      color: var(--text-light);
       min-height: 100vh;
       display: flex;
       flex-direction: column;
     }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background: linear-gradient(160deg, rgba(10,16,24,0.72), rgba(10,16,24,0.55));
+      z-index: 0;
+    }
     #app {
+      position: relative;
+      z-index: 1;
       flex: 1;
       display: flex;
       justify-content: center;
       align-items: stretch;
       min-height: 100vh;
+      padding: 24px;
+      box-sizing: border-box;
     }
-    .chat-container {
-      flex: 1;
-      max-width: 480px;
+    .layout {
+      display: flex;
+      gap: 20px;
       width: 100%;
-      background: #fff;
+      max-width: 1320px;
+      align-items: stretch;
+    }
+    .pane {
+      background: var(--bg-glass);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border-glass);
+      border-radius: var(--radius);
       box-shadow: var(--shadow);
-      margin: 24px 0;
-      border-radius: 16px;
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
-    .header {
-      background: var(--primary);
-      color: #fff;
-      padding: 18px 24px;
-      font-size: 1.25rem;
-      letter-spacing: 1px;
-      font-weight: 500;
-      border-top-left-radius: 16px;
-      border-top-right-radius: 16px;
+    .pane-header {
+      padding: 16px 20px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      border-bottom: 1px solid var(--border-glass);
       display: flex;
       align-items: center;
       gap: 8px;
+      color: var(--text-light);
+      flex-shrink: 0;
+    }
+    .pane-header .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    /* ===================== LEFT: Agent Activity ===================== */
+    .pane-activity {
+      flex: 0 0 300px;
+    }
+    .activity-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .activity-current {
+      background: var(--bg-glass-light);
+      border: 1px solid var(--border-glass);
+      border-radius: 14px;
+      padding: 16px;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.3s ease;
+    }
+    .activity-current.idle {
+      opacity: 0.6;
+    }
+    .activity-current .tool-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    .tool-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      flex-shrink: 0;
+      background: var(--tool-color, var(--tool-default));
+      box-shadow: 0 0 0 1px rgba(255,255,255,0.08) inset;
+    }
+    .tool-name {
+      font-weight: 600;
+      font-size: 0.98rem;
+      color: var(--text-light);
+    }
+    .tool-stage {
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .spinner {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 2px solid rgba(255,255,255,0.25);
+      border-top-color: var(--accent);
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    .spinner.done {
+      animation: none;
+      border: none;
+      background: #3fbf7f;
+      width: 8px;
+      height: 8px;
+      margin: 0 1.5px;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .progress-track {
+      margin-top: 12px;
+      height: 3px;
+      border-radius: 2px;
+      background: rgba(255,255,255,0.08);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 15%;
+      border-radius: 2px;
+      background: var(--tool-color, var(--accent));
+      transition: width 0.45s ease;
+    }
+    .activity-log-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--text-dim);
+      margin-top: 4px;
+    }
+    .activity-log {
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 10px;
+    }
+    .log-entry {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      animation: fadeIn 0.35s ease;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .log-entry .log-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--tool-color, var(--tool-default));
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      margin-top: 1px;
+    }
+    .log-entry .log-text b {
+      color: var(--text-light);
+      font-weight: 600;
+    }
+    .log-entry .log-time {
+      display: block;
+      font-size: 0.68rem;
+      color: #64748088;
+      margin-top: 1px;
+    }
+    .activity-empty {
+      color: var(--text-dim);
+      font-size: 0.85rem;
+      line-height: 1.5;
+      text-align: center;
+      padding: 30px 10px;
+      opacity: 0.75;
+    }
+
+    /* ===================== MIDDLE: Phone ===================== */
+    .pane-phone {
+      flex: 0 0 400px;
+    }
+    .phone-header {
+      background: linear-gradient(120deg, var(--primary), var(--primary-light));
+      color: #fff;
+      padding: 18px 22px;
+      font-size: 1.12rem;
+      letter-spacing: 0.3px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
     .status {
-      font-size: 0.9rem;
-      color: #c0c0c0;
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: #cfd8e3;
       margin-left: auto;
+    }
+    .phone-screen {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 28px 22px;
+      background:
+        radial-gradient(circle at 50% 20%, rgba(79,209,197,0.10), transparent 60%),
+        linear-gradient(180deg, rgba(15,22,30,0.35), rgba(15,22,30,0.55));
+    }
+    .avatar-wrap {
+      position: relative;
+      width: 148px;
+      height: 148px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .avatar-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px solid rgba(79,209,197,0.35);
+      opacity: 0;
+    }
+    .avatar-wrap.active .avatar-ring {
+      animation: ringPulse 1.8s ease-out infinite;
+    }
+    .avatar-ring:nth-child(2) { animation-delay: 0.6s !important; }
+    .avatar-ring:nth-child(3) { animation-delay: 1.2s !important; }
+    @keyframes ringPulse {
+      0%   { transform: scale(0.75); opacity: 0.55; }
+      100% { transform: scale(1.35); opacity: 0; }
+    }
+    .avatar-core {
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: linear-gradient(145deg, var(--primary-light), var(--primary));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.4), 0 0 0 1px rgba(255,255,255,0.06) inset;
+      font-size: 34px;
+      z-index: 1;
+      transition: box-shadow 0.3s ease;
+    }
+    .avatar-wrap.speaking .avatar-core {
+      box-shadow: 0 6px 24px rgba(79,209,197,0.45), 0 0 0 1px rgba(255,255,255,0.1) inset;
+    }
+    .call-status-text {
+      font-size: 1.02rem;
+      font-weight: 600;
+      color: var(--text-light);
+    }
+    .call-status-sub {
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      text-align: center;
+      min-height: 1.2em;
+    }
+    .live-caption {
+      width: 100%;
+      max-width: 320px;
+      min-height: 42px;
+      text-align: center;
+      font-size: 0.86rem;
+      line-height: 1.4;
+      color: #dbe4ec;
+      padding: 8px 14px;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid var(--border-glass);
+      border-radius: 12px;
+      opacity: 0;
+      transition: opacity 0.25s ease;
+    }
+    .live-caption.visible {
+      opacity: 1;
+    }
+    .control-bar {
+      padding: 18px 20px 20px;
+      border-top: 1px solid var(--border-glass);
+      background: rgba(10,16,24,0.35);
+      flex-shrink: 0;
+    }
+    .speed-control {
+      margin-bottom: 16px;
+    }
+    #speedSlider {
+      width: 100%;
+      height: 4px;
+      background: rgba(255,255,255,0.15);
+      border-radius: 2px;
+      outline: none;
+      -webkit-appearance: none;
+    }
+    #speedSlider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 15px;
+      height: 15px;
+      background: var(--accent);
+      border-radius: 50%;
+      cursor: pointer;
+      box-shadow: 0 0 6px rgba(79,209,197,0.6);
+    }
+    .speed-labels {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 5px;
+      font-size: 0.72rem;
+      color: var(--text-dim);
+    }
+    .btn-row {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      border: none;
+      border-radius: 50%;
+      font-family: inherit;
+      cursor: pointer;
+      color: white;
+      transition: all 0.2s ease;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+    }
+    .btn svg { margin: 0; }
+    .start-btn { background: linear-gradient(145deg, #2fbf7f, #23935f); }
+    .stop-btn { background: linear-gradient(145deg, #e0645f, #c04949); }
+    .reset-btn { background: linear-gradient(145deg, #3d8fe0, #0d65d0); }
+    .copy-btn { background: linear-gradient(145deg, #56606e, #3a4350); }
+    .btn:hover { opacity: 0.9; transform: translateY(-1px); }
+    .btn:active { transform: scale(0.95); }
+    .btn:disabled { background: #55606c; cursor: default; opacity: 0.5; transform: none; }
+
+    /* ===================== RIGHT: Transcript ===================== */
+    .pane-transcript {
+      flex: 1 1 420px;
+      min-width: 320px;
     }
     .messages {
       flex: 1;
-      padding: 20px 16px 16px 16px;
+      padding: 20px 18px;
       overflow-y: auto;
-      background: var(--bg);
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
     .bubble {
       padding: 12px 16px;
       border-radius: 16px;
-      max-width: 82%;
-      font-size: 1.02rem;
-      line-height: 1.6;
+      max-width: 84%;
+      font-size: 0.98rem;
+      line-height: 1.55;
       position: relative;
       display: inline-block;
       word-break: break-word;
-      box-shadow: 0 0.5px 2px rgba(44,62,80,0.1);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.15);
     }
     .bubble.user {
       background: var(--bubble-user);
@@ -102,189 +444,141 @@
       border-bottom-left-radius: 4px;
       margin-right: auto;
     }
-    /* Updated typing bubble to a simpler, lighter color */
     .bubble.typing {
-      background: #ebedef;
-      color: #444;
-      font-style: italic;
-      opacity: 0.9;
+      opacity: 0.85;
       animation: pulsebg 1.3s linear infinite;
-      min-width: 60px;
-      border-radius: 16px;
     }
     @keyframes pulsebg {
-      0% { opacity: 0.8; }
-      50% { opacity: 1; }
-      100% { opacity: 0.8; }
+      0% { opacity: 0.65; }
+      50% { opacity: 0.95; }
+      100% { opacity: 0.65; }
     }
-    .input-bar {
-      display: flex;
-      padding: 12px 12px;
-      background: #fff;
-      border-top: 1px solid #e1e5ef;
-      align-items: center;
-      gap: 8px;
+    .transcript-empty {
+      color: var(--text-dim);
+      font-size: 0.88rem;
+      text-align: center;
+      padding: 40px 20px;
+      opacity: 0.7;
     }
-    .input-bar button {
-      appearance: none;
-      outline: none;
-      border: none;
-      padding: 8px 18px;
-      background: var(--primary);
-      color: #fff;
-      font-size: 1rem;
-      border-radius: 7px;
-      cursor: pointer;
-      font-weight: 500;
-      transition: background 0.2s;
-      margin-left: 4px;
+
+    /* Scrollbars */
+    .activity-body::-webkit-scrollbar,
+    .messages::-webkit-scrollbar {
+      width: 6px;
     }
-    .input-bar button:active {
-      background: #203a4a;
+    .activity-body::-webkit-scrollbar-thumb,
+    .messages::-webkit-scrollbar-thumb {
+      background: rgba(255,255,255,0.15);
+      border-radius: 3px;
     }
-    .input-bar button:disabled {
-      background: #a0a0a0;
-      cursor: default;
-    }
-    @media (max-width: 600px) {
-      .chat-container {
-        margin: 0;
-        border-radius: 0;
-        max-width: 100vw;
+
+    @media (max-width: 1080px) {
+      .layout {
+        flex-direction: column;
       }
-      .header {
-        border-radius: 0;
+      .pane-activity, .pane-phone, .pane-transcript {
+        flex: 1 1 auto;
       }
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 12px 24px;
-      border: none;
-      border-radius: 6px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
-      font-weight: 500;
-      font-size: 16px;
-      cursor: pointer;
-      color: white;
-      transition: all 0.2s ease;
-    }
-
-    .btn svg {
-      margin: 0;
-    }
-
-    .start-btn {
-      background-color: #2a3543;
-    }
-
-    .stop-btn {
-      background-color: #c04949;
-    }
-
-    .reset-btn {
-      background-color: #0d65d0;
-    }
-
-    .btn:hover {
-      opacity: 0.9;
-    }
-
-    .btn:active {
-      transform: scale(0.98);
-    }    
-    .speed-control {
-      flex: 1;
-      margin: 0 16px;
-      max-width: 200px;
-    }
-    #speedSlider {
-      width: 100%;
-      height: 4px;
-      background: #e0e0e0;
-      border-radius: 2px;
-      outline: none;
-      -webkit-appearance: none;
-    }
-    #speedSlider::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      width: 16px;
-      height: 16px;
-      background: #2c3e50;
-      border-radius: 50%;
-      cursor: pointer;
-    }
-    .speed-labels {
-      display: flex;
-      justify-content: space-between;
-      margin-top: 4px;
-      font-size: 0.8rem;
-      color: #666;
+      .pane-phone { order: -1; }
+      .pane-activity { max-height: 260px; }
+      .pane-transcript { max-height: 420px; }
+      #app { padding: 14px; }
+      .layout { gap: 14px; }
     }
   </style>
 </head>
 <body>
   <div id="app">
-    <div class="chat-container">
-      <div class="header">
-        <!-- Centered “AI” text within the circle -->
-        <svg height="24" width="24" viewBox="0 0 22 22" fill="#fff" style="margin-right:8px">
-          <circle cx="11" cy="11" r="12" fill="#222F3D" />
-          <text
-            x="50%"
-            y="50%"
-            fill="#fff"
-            text-anchor="middle"
-            alignment-baseline="middle"
-            font-size="12"
-            font-family="Inter"
-          >AI</text>
-        </svg>
-        Real-Time Voice Chat
-        <span class="status" id="status"></span>
-      </div>
-      <div class="messages" id="messages"></div>
-      <div class="input-bar">
+    <div class="layout">
 
-        <div class="speed-control">
-          <input type="range" id="speedSlider" min="0" max="100" value="50">
-          <div class="speed-labels">
-            <span>Fast</span>
-            <span>Slow</span>
+      <!-- LEFT PANE: Agent tool activity -->
+      <aside class="pane pane-activity">
+        <div class="pane-header"><span class="dot"></span>Agent Activity</div>
+        <div class="activity-body">
+          <div class="activity-current idle" id="activityCurrent">
+            <div class="tool-row">
+              <div class="tool-icon" id="activityIcon">💤</div>
+              <div>
+                <div class="tool-name" id="activityToolName">Idle</div>
+                <div class="tool-stage" id="activityStage">Waiting for a question…</div>
+              </div>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="activityProgress"></div></div>
+          </div>
+          <div class="activity-log-label">History</div>
+          <div class="activity-log" id="activityLog">
+            <div class="activity-empty" id="activityEmpty">Tool usage will appear here as the assistant answers.</div>
           </div>
         </div>
+      </aside>
 
-        <br>
-
-        <button id="startBtn" title="Start voice chat" class="btn start-btn">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M8 5L8 19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M8 5L18 12L8 19" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- MIDDLE PANE: Phone-style call view + controls -->
+      <main class="pane pane-phone">
+        <div class="phone-header">
+          <svg height="24" width="24" viewBox="0 0 22 22" fill="#fff">
+            <circle cx="11" cy="11" r="12" fill="#222F3D" />
+            <text x="50%" y="50%" fill="#fff" text-anchor="middle" alignment-baseline="middle" font-size="12" font-family="Inter">AI</text>
           </svg>
-        </button>
-        
-        <button id="stopBtn" title="Stop voice chat" class="btn stop-btn">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="6" y="6" width="12" height="12" rx="1" stroke="currentColor" stroke-width="2"/>
-          </svg>
-        </button>
-        
-        <button id="clearBtn" title="Reset conversation" class="btn reset-btn">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C14.8273 3 17.35 4.30367 19 6.34267" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M14.5 6.5L19.5 6.5L19.5 1.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </button> 
+          Real-Time Voice Chat
+          <span class="status" id="status"></span>
+        </div>
 
-        <button id="copyBtn" title="Copy conversation" class="btn copy-btn">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-           <rect x="9" y="9" width="11" height="11" rx="1" stroke="currentColor" stroke-width="2"/>
-           <path d="M5 15H4C3.44772 15 3 14.5523 3 14V4C3 3.44772 3.44772 3 4 3H14C14.5523 3 15 3.44772 15 4V5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-         </svg>
-       </button>
+        <div class="phone-screen">
+          <div class="avatar-wrap" id="avatarWrap">
+            <div class="avatar-ring"></div>
+            <div class="avatar-ring"></div>
+            <div class="avatar-ring"></div>
+            <div class="avatar-core" id="avatarCore">🎙️</div>
+          </div>
+          <div class="call-status-text" id="callStatusText">Not connected</div>
+          <div class="call-status-sub" id="callStatusSub">Press play to start the call</div>
+          <div class="live-caption" id="liveCaption"></div>
+        </div>
 
-      </div>
+        <div class="control-bar">
+          <div class="speed-control">
+            <input type="range" id="speedSlider" min="0" max="100" value="50">
+            <div class="speed-labels">
+              <span>Fast</span>
+              <span>Slow</span>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="startBtn" title="Start voice chat" class="btn start-btn">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M8 5L8 19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <path d="M8 5L18 12L8 19" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <button id="stopBtn" title="Stop voice chat" class="btn stop-btn">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="6" y="6" width="12" height="12" rx="1" stroke="currentColor" stroke-width="2"/>
+              </svg>
+            </button>
+            <button id="clearBtn" title="Reset conversation" class="btn reset-btn">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M21 12C21 16.9706 16.9706 21 12 21C7.02944 21 3 16.9706 3 12C3 7.02944 7.02944 3 12 3C14.8273 3 17.35 4.30367 19 6.34267" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <path d="M14.5 6.5L19.5 6.5L19.5 1.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <button id="copyBtn" title="Copy conversation" class="btn copy-btn">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="9" y="9" width="11" height="11" rx="1" stroke="currentColor" stroke-width="2"/>
+                <path d="M5 15H4C3.44772 15 3 14.5523 3 14V4C3 3.44772 3.44772 3 4 3H14C14.5523 3 15 3.44772 15 4V5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </main>
+
+      <!-- RIGHT PANE: Live transcription -->
+      <aside class="pane pane-transcript">
+        <div class="pane-header"><span class="dot"></span>Live Transcript</div>
+        <div class="messages" id="messages">
+          <div class="transcript-empty" id="transcriptEmpty">Conversation will appear here.</div>
+        </div>
+      </aside>
+
     </div>
   </div>
   <script src="/static/app.js"></script>

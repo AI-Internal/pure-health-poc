@@ -222,6 +222,10 @@ class SpeechPipelineManager:
         self.tts_final_inference_thread.start()
 
         self.on_partial_assistant_text: Optional[Callable[[str], None]] = None
+        # Fired with (stage, detail) as agent_bridge routes/executes a tool for the current
+        # generation -- lets the UI show live "what's happening" status. Never affects control
+        # flow; purely informational. See agent_bridge.generate()'s on_tool_status param.
+        self.on_tool_status: Optional[Callable[[str, str], None]] = None
 
         self.full_output_pipeline_latency = self.llm_inference_time + self.audio.tts_inference_time
         logger.info(f"🗣️⏱️ Full output pipeline latency: {self.full_output_pipeline_latency:.2f}ms (LLM: {self.llm_inference_time:.2f}ms, TTS: {self.audio.tts_inference_time:.2f}ms)")
@@ -838,12 +842,17 @@ class SpeechPipelineManager:
                     self.customer_record = customer
                     logger.info(f"🗣️🪪✅ [Gen {new_gen_id}] Identity verified: {customer.get('Name')} ({customer.get('Client__c')})")
 
+                def _on_tool_status(stage: str, detail: str) -> None:
+                    if self.on_tool_status:
+                        self.on_tool_status(stage, detail)
+
                 self.running_generation.llm_generator = agent_bridge.generate(
                     text=txt,
                     history=self.history,
                     abort_event=self.stop_llm_request_event,
                     verified=self.customer_verified,
                     on_verified=_on_verified,
+                    on_tool_status=_on_tool_status,
                 )
             else:
                 self.running_generation.llm_generator = self.llm.generate(
