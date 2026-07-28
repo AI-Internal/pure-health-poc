@@ -57,7 +57,7 @@ const TOOL_META = {
   greeting: { name: "Greeting Handler", icon: "👋", color: "var(--tool-greeting)" },
   verify_identity: { name: "Identity Verification", icon: "🪪", color: "var(--tool-verify_identity)" },
   search_policy_documents: { name: "Policy Knowledge Base", icon: "📚", color: "var(--tool-search_policy_documents)" },
-  query_structured_data: { name: "Structured Data Lookup", icon: "🗄️", color: "var(--tool-query_structured_data)" },
+  query_structured_data: { name: "Salesforce Structured Data Lookup", icon: "🗄️", color: "var(--tool-query_structured_data)" },
   out_of_scope: { name: "Scope Check", icon: "🚫", color: "var(--tool-out_of_scope)" },
 };
 const DEFAULT_TOOL_META = { name: "Routing…", icon: "🧭", color: "var(--tool-default)" };
