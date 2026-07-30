@@ -105,7 +105,7 @@ function updateActivityCard() {
   const marker = stageMeta.done
     ? `<span class="spinner ${stageMeta.error ? "" : "done"}"></span>`
     : `<span class="spinner"></span>`;
-  activityStageEl.innerHTML = marker + escapeHtml(stageMeta.label);
+  activityStageEl.innerHTML = marker + `<span class="stage-label">${escapeHtml(stageMeta.label)}</span>`;
   activityProgressEl.style.width = stageMeta.progress + "%";
   activityProgressEl.style.setProperty("--tool-color", toolMeta.color);
 }

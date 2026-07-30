@@ -142,6 +142,11 @@ _OPENING_RE = re.compile(
     r"how\s*(are|'re)\s*you|what'?s\s*up)\b",
     re.IGNORECASE,
 )
+# Only a bare "there"/"friends"/etc. (or nothing) is allowed after the opening word/phrase --
+# anything else means real content followed the greeting in the same breath (e.g. "Hi, this is
+# Mariam, my policy ID is CL0004" or "Hi, what's the grace period?"), which must NOT be
+# swallowed as a plain greeting or that content is silently lost.
+_OPENING_TRAILING_RE = re.compile(r"^[\s,.!?]*(there|friends?|guys|everyone|folks)?[\s,.!?]*$", re.IGNORECASE)
 _THANKS_RE = re.compile(r"^\s*(thanks?|thank\s*you|cheers)\b", re.IGNORECASE)
 # Covers both explicit sign-offs ("bye", "take care") and the far more common way a caller
 # ends a call after being asked "anything else?" -- just declining ("no", "nothing", "nope",
@@ -160,7 +165,10 @@ _FAREWELL_RE = re.compile(
 
 def is_greeting(text: str) -> bool:
     text = text.strip()
-    return bool(_OPENING_RE.match(text) or _THANKS_RE.match(text) or _FAREWELL_RE.match(text))
+    opening = _OPENING_RE.match(text)
+    if opening and _OPENING_TRAILING_RE.match(text[opening.end():]):
+        return True
+    return bool(_THANKS_RE.match(text) or _FAREWELL_RE.match(text))
 
 
 def greeting_reply(text: str) -> str:
