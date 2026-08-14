@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc *)",
+      "Bash(curl -s http://localhost:3000/api/health)",
+      "Bash(node scripts/voice-probe.mjs text)",
+      "Bash(node scripts/_tmp_test_stream.mjs)",
+      "Bash(netstat -ano)",
+      "Bash(powershell -Command \"Stop-Process -Id 24284 -Force\")",
+      "Bash(taskkill //PID 24284 //F)",
+      "Bash(npx tsx *)",
+      "Bash(node scripts/voice-probe.mjs audio)",
+      "Bash(node -e \"console.log\\(JSON.stringify\\(require\\('fs'\\).readFileSync\\('vite.config.ts','utf8'\\)\\)\\)\")",
+      "Bash(curl -s -H \"Host: abc123-3000.usw2.devtunnels.ms\" http://localhost:3000/)",
+      "Bash(npm run *)",
+      "Bash(curl -s -m 5 http://localhost:3000/api/health)"
+    ]
+  }
+}
